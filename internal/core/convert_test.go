@@ -161,6 +161,44 @@ func TestSimulateFrom(t *testing.T) {
 	}
 }
 
+func TestCropImg(t *testing.T) {
+	dir := t.TempDir()
+	src := writePNG(t, dir, "crop.png", 100, 80)
+
+	m, err := DecodeFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 裁剪右下 50x40 区域
+	r := image.Rect(50, 40, 100, 80)
+	cropped := CropImg(m, r)
+	if b := cropped.Bounds(); b.Dx() != 50 || b.Dy() != 40 {
+		t.Fatalf("裁剪后尺寸 = %v, 期望 50x40", b)
+	}
+	// 超出范围自动求交
+	partial := CropImg(m, image.Rect(90, 70, 200, 200))
+	if b := partial.Bounds(); b.Dx() != 10 || b.Dy() != 10 {
+		t.Errorf("越界裁剪应与图像求交, got %v", b)
+	}
+
+	// Convert 带 Crop 的输出应与裁剪尺寸一致
+	res, err := Convert(Job{
+		SourcePath:   src,
+		TargetFormat: "png",
+		Crop:         &r,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := loadImage(t, res.OutputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := out.Bounds(); b.Dx() != 50 || b.Dy() != 40 {
+		t.Errorf("转换输出尺寸 = %v, 期望 50x40", b)
+	}
+}
+
 func TestRun(t *testing.T) {
 	dir := t.TempDir()
 	var jobs []Job

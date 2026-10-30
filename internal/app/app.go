@@ -30,6 +30,7 @@ type App struct {
 
 	targetFormat string  // 展示名（大写），如 "JPEG"
 	quality      float64 // 1-100
+	sizePreset   string  // 尺寸预设名，见 sizePresets
 	maxWidth     float64 // 0 表示不缩放
 	outputDir    string
 
@@ -51,6 +52,7 @@ func New() *App {
 	a := &App{
 		targetFormat: "JPEG",
 		quality:      85,
+		sizePreset:   "原始",
 		listHeight:   300, // 文件列表默认高度，用户可拖分割条调整
 	}
 	a.dispatch = func(f func()) {
@@ -154,6 +156,7 @@ func (a *App) Start() {
 			TargetFormat: target,
 			Quality:      int(a.quality),
 			MaxWidth:     int(a.maxWidth),
+			Crop:         a.rows[i].job.Crop,
 			OutputDir:    strings.TrimSpace(a.outputDir),
 		}
 		a.rows[i].status = ""
@@ -256,6 +259,41 @@ func (a *App) resetStats() {
 }
 
 // --- 以下为只读辅助，供视图使用 ---
+
+// sizePresets 是「调整大小」的常用预设；width 为 -1 表示自定义输入。
+var sizePresets = []struct {
+	label string
+	width int
+}{
+	{"原始", 0},
+	{"1920", 1920},
+	{"1280", 1280},
+	{"1024", 1024},
+	{"800", 800},
+	{"自定义", -1},
+}
+
+// SizePresetNames 返回尺寸预设的展示名。
+func SizePresetNames() []string {
+	names := make([]string, 0, len(sizePresets))
+	for _, p := range sizePresets {
+		names = append(names, p.label)
+	}
+	return names
+}
+
+// applySizePreset 在用户切换尺寸预设后更新最大宽度；
+// 「自定义」保留输入框中的当前值。
+func (a *App) applySizePreset() {
+	for _, p := range sizePresets {
+		if p.label == a.sizePreset && p.width >= 0 {
+			a.maxWidth = float64(p.width)
+		}
+	}
+}
+
+// SizeEnabled 表示调整大小是否可用：仅单张图片时支持。
+func (a *App) SizeEnabled() bool { return a.NumFiles() == 1 }
 
 // FormatNames 返回可编码格式的展示名（大写）。
 func FormatNames() []string {

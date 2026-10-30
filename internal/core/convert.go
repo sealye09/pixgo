@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"image"
+	imgdraw "image/draw"
 	"io"
 	"os"
 	"path/filepath"
@@ -34,6 +35,9 @@ func Convert(j Job) (Result, error) {
 		return Result{}, fmt.Errorf("解码 %s 失败: %w", filepath.Base(j.SourcePath), err)
 	}
 
+	if j.Crop != nil {
+		m = CropImg(m, *j.Crop)
+	}
 	m = resizeToMaxWidth(m, j.MaxWidth)
 
 	target, ok := imgfmt.ByName(j.TargetFormat)
@@ -112,6 +116,17 @@ func DecodeFile(path string) (image.Image, error) {
 // Resize 等比缩小到最大宽度；maxWidth<=0 或不超宽时原样返回（不放大）。
 func Resize(m image.Image, maxWidth int) image.Image {
 	return resizeToMaxWidth(m, maxWidth)
+}
+
+// CropImg 裁剪图像到指定区域（自动与图像范围求交），返回重定位到原点的新图像。
+func CropImg(m image.Image, r image.Rectangle) image.Image {
+	r = r.Intersect(m.Bounds())
+	if r.Empty() {
+		return m
+	}
+	dst := image.NewNRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
+	imgdraw.Draw(dst, dst.Bounds(), m, r.Min, imgdraw.Src)
+	return dst
 }
 
 // SimulateFrom 用目标格式与质量把已解码图像编码到内存后再解码回来，

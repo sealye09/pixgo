@@ -2,6 +2,7 @@ package app
 
 import (
 	"fmt"
+	"image"
 	"path/filepath"
 	"pixgo/internal/imgfmt"
 	"strings"
@@ -44,10 +45,12 @@ func (a *App) workSplit(c *ui.Context, t *ui.Theme) {
 		}
 		a.fileArea(c, t)
 	}, func() {
-		// 列表下方留出间隔。
+		// 列表下方留出间隔；设置区在窗口过矮时可滚动。
 		ui.Box(c).Height(10)
-		ui.Column(c).Fill().Gap(8).Children(func() {
-			a.settings(c, t)
+		ui.Scroll(c).Grow(1).Children(func() {
+			ui.Column(c).Fill().Gap(8).Children(func() {
+				a.settings(c, t)
+			})
 		})
 	}).Fill()
 }
@@ -121,8 +124,19 @@ func (a *App) settings(c *ui.Context, t *ui.Theme) {
 		})
 	}
 	maxWidth := func() {
-		a.paramCell(c, "最大宽度（像素）", func() {
-			ui.NumberInput(c, &a.maxWidth, 0, 10000, 50)
+		single := a.SizeEnabled()
+		a.paramCell(c, "调整大小", func() {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				if ui.Select(c, &a.sizePreset, SizePresetNames()).Changed() {
+					a.applySizePreset()
+				}
+				if a.sizePreset == "自定义" {
+					ui.NumberInput(c, &a.maxWidth, 0, 10000, 50).Disabled(!single)
+				}
+			}).Disabled(!single)
+			if !single && a.NumFiles() > 1 {
+				ui.Text(c, "仅单张图片支持调整大小").TextColor(t.TextMuted)
+			}
 		})
 	}
 	outDir := func() {
@@ -215,6 +229,16 @@ func (a *App) previewInline(c *ui.Context) {
 	ui.Column(c).Fill().Gap(8).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, filepath.Base(a.previewPath())).Bold().Grow(1).Ellipsis("…")
+			if a.CropMode() {
+				if ui.PrimaryButton(c, "应用裁剪").Disabled(!a.HasCropSelection()).Clicked() {
+					a.ApplyCrop()
+				}
+				if ui.Button(c, "取消").Clicked() {
+					a.ToggleCrop()
+				}
+			} else if ui.Button(c, "裁剪").Clicked() {
+				a.ToggleCrop()
+			}
 			if ui.Button(c, "关闭预览").Clicked() {
 				a.pv.open = false
 			}
@@ -235,11 +259,19 @@ func (a *App) previewInline(c *ui.Context) {
 	})
 }
 
-// compareBox 用自绘元素实现分割对比：左半画模拟输出，右半画原图，
-// 中间是可拖动的分割线与手柄。填满所在面板。
+// compareBox 用自绘元素实现预览区：默认为分割对比（左=模拟输出/右=原图，
+// 可拖动分割线）；裁剪模式下显示原图（Contain 适配）并支持框选裁剪区域。
 func (a *App) compareBox(c *ui.Context, t *ui.Theme) {
-	box := ui.Box(c).FillWidth().Grow(1).Clip().Background(t.Surface).Cursor(ui.CursorResizeColumn)
+	cursor := ui.CursorDefault
+	if a.CropMode() {
+		cursor = ui.CursorCrosshair
+	}
+	box := ui.Box(c).FillWidth().Grow(1).Clip().Background(t.Surface).Cursor(cursor)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
+		if a.CropMode() {
+			a.drawCrop(p, r)
+			return
+		}
 		if a.pv.srcB == nil {
 			return
 		}
@@ -264,6 +296,11 @@ func (a *App) compareBox(c *ui.Context, t *ui.Theme) {
 		pill(r.X+8, 76, "转换预览")
 		pill(r.X+r.W-8-52, 52, "原图")
 	})
+
+	if a.CropMode() {
+		a.cropInput(box)
+		return
+	}
 	// 按住拖动（或点击）调整分割位置；查询指针让元素持续接收移动帧。
 	if x, _, _ := box.PointerPosition(); box.Pressed() {
 		if w := box.Bounds().W; w > 0 {
@@ -271,4 +308,71 @@ func (a *App) compareBox(c *ui.Context, t *ui.Theme) {
 			a.pv.split = float64(frac) * 100
 		}
 	}
+}
+
+// drawCrop 渲染裁剪模式：原图 Contain 适配，框选区域高亮、其余压暗。
+func (a *App) drawCrop(p *ui.Painter, r ui.Rect) {
+	m := a.pv.srcImg
+	if m == nil || a.pv.srcB == nil {
+		return
+	}
+	b := m.Bounds()
+	dr := fitContainRect(r, b)
+	p.Image(a.pv.srcB, dr, ui.Contain)
+
+	if a.pv.cropRect.Empty() {
+		return
+	}
+	// 框选区域映射回屏幕坐标。
+	sx := dr.X + dr.W*float32(a.pv.cropRect.Min.X)/float32(b.Dx())
+	sy := dr.Y + dr.H*float32(a.pv.cropRect.Min.Y)/float32(b.Dy())
+	sw := dr.W * float32(a.pv.cropRect.Dx()) / float32(b.Dx())
+	sh := dr.H * float32(a.pv.cropRect.Dy()) / float32(b.Dy())
+	sr := ui.Rect{X: sx, Y: sy, W: sw, H: sh}
+
+	dim := ui.RGBA(0, 0, 0, 0.55)
+	p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: sy - r.Y}, dim, 0)                  // 上
+	p.Fill(ui.Rect{X: r.X, Y: sy + sh, W: r.W, H: r.Y + r.H - (sy + sh)}, dim, 0) // 下
+	p.Fill(ui.Rect{X: r.X, Y: sy, W: sx - r.X, H: sh}, dim, 0)                    // 左
+	p.Fill(ui.Rect{X: sx + sw, Y: sy, W: r.X + r.W - (sx + sw), H: sh}, dim, 0)   // 右
+	p.Stroke(sr, ui.RGB(255, 255, 255), 0, 2)
+}
+
+// cropInput 处理裁剪框选的指针输入：按住拖动画出区域（源图像素坐标）。
+func (a *App) cropInput(box ui.Element) {
+	m := a.pv.srcImg
+	if m == nil {
+		return
+	}
+	x, y, _ := box.PointerPosition() // 查询即注册移动帧
+	dr := fitContainRect(box.Bounds(), m.Bounds())
+	if dr.W <= 0 || dr.H <= 0 {
+		return
+	}
+	if !box.Pressed() {
+		a.DragSettled()
+		return
+	}
+	b := m.Bounds()
+	px := int((x - dr.X) / dr.W * float32(b.Dx()))
+	py := int((y - dr.Y) / dr.H * float32(b.Dy()))
+	px = min(max(px, 0), b.Dx())
+	py = min(max(py, 0), b.Dy())
+	to := image.Point{X: px, Y: py}
+	from := a.pv.dragFrom
+	if from == (image.Point{}) {
+		from = to // 拖动起点
+	}
+	a.SetCropDrag(from, to)
+}
+
+// fitContainRect 计算 Contain 适配时图像在容器内的实际绘制区域。
+func fitContainRect(box ui.Rect, b image.Rectangle) ui.Rect {
+	iw, ih := float32(b.Dx()), float32(b.Dy())
+	if iw <= 0 || ih <= 0 {
+		return ui.Rect{}
+	}
+	s := min(box.W/iw, box.H/ih)
+	w, h := iw*s, ih*s
+	return ui.Rect{X: box.X + (box.W-w)/2, Y: box.Y + (box.H-h)/2, W: w, H: h}
 }

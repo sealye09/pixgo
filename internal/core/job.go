@@ -2,7 +2,10 @@
 // Job 是纯输入数据，不含任何 UI 依赖，可独立测试。
 package core
 
-import "time"
+import (
+	"image"
+	"time"
+)
 
 // Job 描述一次图片转换。输入字段由调用方在提交前设置且不再修改，
 // 输出通过 Run 的回调返回，因此任务对象在并发执行期间保持只读。
@@ -15,6 +18,8 @@ type Job struct {
 	Quality int
 	// MaxWidth 是输出图片的最大宽度（像素），超出则等比缩小；0 表示不缩放。
 	MaxWidth int
+	// Crop 是在源图上裁剪的区域（像素坐标）；nil 表示不裁剪。
+	Crop *image.Rectangle
 	// Suffix 追加在输出文件名（不含扩展名）之后；空串使用 DefaultSuffix。
 	Suffix string
 	// OutputDir 是输出目录；空表示与源文件同目录。

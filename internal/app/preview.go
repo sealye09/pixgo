@@ -34,9 +34,16 @@ type preview struct {
 	fitSrc    string      // fitImg 来自哪个文件
 	fitW      int         // fitImg 对应的最大宽度
 
-	simFmt string // 上次模拟的格式
-	simQ   int    // 上次模拟的质量
-	simW   int    // 上次模拟的最大宽度
+	simFmt  string // 上次模拟的格式
+	simQ    int    // 上次模拟的质量
+	simW    int    // 上次模拟的最大宽度
+	simCrop int    // 上次模拟时的裁剪版本号
+
+	// 裁剪
+	cropMode bool            // 正在框选裁剪区域
+	cropRect image.Rectangle // 框选中的区域（当前源图像素坐标）；Empty 表示未框选
+	dragFrom image.Point     // 框选起点；零值表示未在拖动
+	cropRev  int             // 裁剪版本号，纳入模拟键以触发重新生成
 }
 
 // simJob 是一次预览模拟的输入快照，交给后台 goroutine，主线程可继续改状态。
@@ -101,7 +108,7 @@ func (a *App) maybeSimulate() {
 	}
 	format := strings.ToLower(a.targetFormat)
 	q, w := int(a.quality), int(a.maxWidth)
-	if pv.outB != nil && pv.simFmt == format && pv.simQ == q && pv.simW == w {
+	if pv.outB != nil && pv.simFmt == format && pv.simQ == q && pv.simW == w && pv.simCrop == pv.cropRev {
 		return // 已是当前设置的结果
 	}
 	path := a.previewPath()
@@ -185,7 +192,7 @@ func (a *App) applySim(r simResult) {
 		pv.fitSrc = pv.loadedKey
 	}
 	pv.outB = ui.NewBitmap(r.out)
-	pv.simFmt, pv.simQ, pv.simW = r.format, r.quality, r.maxWidth
+	pv.simFmt, pv.simQ, pv.simW, pv.simCrop = r.format, r.quality, r.maxWidth, pv.cropRev
 	pv.stats = simStats(pv.srcSize, r)
 }
 
@@ -206,4 +213,72 @@ func simStats(srcSize int64, r simResult) string {
 	}
 	return fmt.Sprintf("%s → %s（%s%d%%）· %d×%d · %s",
 		humanSize(srcSize), humanSize(r.outSize), sign, pct, r.outW, r.outH, label)
+}
+
+// ToggleCrop 进入/退出裁剪模式；退出时丢弃未应用的框选。
+func (a *App) ToggleCrop() {
+	if a.running {
+		return
+	}
+	pv := &a.pv
+	pv.cropMode = !pv.cropMode
+	pv.dragFrom = image.Point{}
+	if !pv.cropMode {
+		pv.cropRect = image.Rectangle{}
+	}
+}
+
+// CropMode 表示是否处于裁剪框选模式。
+func (a *App) CropMode() bool { return a.pv.cropMode }
+
+// SetCropDrag 更新框选区域（源图像素坐标，自动按起点归一化）。
+// from 为零值坐标时表示本次拖动的起点。
+func (a *App) SetCropDrag(from, to image.Point) {
+	pv := &a.pv
+	pv.dragFrom = from
+	pv.cropRect = rectFrom(from, to)
+}
+
+// DragSettled 在指针松开后清空拖动起点，保留已框选的区域。
+func (a *App) DragSettled() {
+	a.pv.dragFrom = image.Point{}
+}
+
+// ApplyCrop 应用裁剪：裁剪源图缓存、把区域换算为原始文件坐标记录到任务，
+// 并递增版本号触发重新模拟。
+func (a *App) ApplyCrop() {
+	pv := &a.pv
+	if pv.cropRect.Empty() || pv.srcImg == nil {
+		return
+	}
+	src := pv.srcImg
+
+	// 换算为原始文件的坐标：若此前已裁剪过，需叠加偏移。
+	applied := pv.cropRect
+	if i := pv.idx; i >= 0 && i < len(a.rows) && a.rows[i].job.Crop != nil {
+		applied = applied.Add(a.rows[i].job.Crop.Min)
+	}
+
+	cropped := core.CropImg(src, pv.cropRect)
+	pv.srcImg = cropped
+	pv.srcB = ui.NewBitmap(cropped)
+	pv.fitImg = nil // 缩放缓存失效
+	pv.cropRect = image.Rectangle{}
+	pv.cropMode = false
+	pv.cropRev++
+
+	if i := pv.idx; i >= 0 && i < len(a.rows) {
+		a.rows[i].job.Crop = &applied
+	}
+}
+
+// HasCropSelection 表示当前是否有可应用的框选。
+func (a *App) HasCropSelection() bool { return !a.pv.cropRect.Empty() }
+
+// rectFrom 由两点构造归一化矩形。
+func rectFrom(a, b image.Point) image.Rectangle {
+	return image.Rectangle{
+		Min: image.Point{X: min(a.X, b.X), Y: min(a.Y, b.Y)},
+		Max: image.Point{X: max(a.X, b.X), Y: max(a.Y, b.Y)},
+	}
 }

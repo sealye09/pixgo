@@ -81,6 +81,86 @@ func TestViewShowsOutcome(t *testing.T) {
 	}
 }
 
+// TestSizePreset 验证尺寸预设到最大宽度的映射。
+func TestSizePreset(t *testing.T) {
+	a := New()
+	for _, tc := range []struct {
+		preset string
+		want   int
+	}{
+		{"原始", 0},
+		{"1920", 1920},
+		{"800", 800},
+	} {
+		a.sizePreset = tc.preset
+		a.applySizePreset()
+		if int(a.maxWidth) != tc.want {
+			t.Errorf("预设 %s → maxWidth %d, 期望 %d", tc.preset, int(a.maxWidth), tc.want)
+		}
+	}
+	// 自定义保留当前输入值
+	a.maxWidth = 640
+	a.sizePreset = "自定义"
+	a.applySizePreset()
+	if int(a.maxWidth) != 640 {
+		t.Errorf("自定义预设不应修改当前值, got %d", int(a.maxWidth))
+	}
+}
+
+// TestApplyCrop 验证裁剪应用：源图更新、任务记录原始坐标、重新模拟被触发。
+func TestApplyCrop(t *testing.T) {
+	dir := t.TempDir()
+	src := filepath.Join(dir, "c.png")
+	writeTestPNG(t, src, 100, 80)
+
+	a := New()
+	jobs := make(chan func(), 8)
+	a.dispatch = func(f func()) { jobs <- f }
+	a.addPaths([]string{src})
+	a.OpenPreview(0)
+
+	// 用一张真实解码图作为源缓存（模拟真实预览流程）
+	m, err := core.DecodeFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a.pv.srcImg = m
+	a.pv.cropMode = true
+	a.SetCropDrag(image.Point{X: 10, Y: 20}, image.Point{X: 60, Y: 70})
+	if !a.HasCropSelection() {
+		t.Fatal("框选后应有选区")
+	}
+	a.ApplyCrop()
+
+	if a.pv.cropMode {
+		t.Error("应用裁剪后应退出裁剪模式")
+	}
+	if b := a.pv.srcImg.Bounds(); b.Dx() != 50 || b.Dy() != 50 {
+		t.Errorf("源图应被裁剪为 50x50, got %v", b)
+	}
+	crop := a.rows[0].job.Crop
+	if crop == nil || crop.Min.X != 10 || crop.Min.Y != 20 || crop.Dx() != 50 || crop.Dy() != 50 {
+		t.Errorf("任务应记录原始文件坐标的裁剪区, got %v", crop)
+	}
+}
+
+// TestRectFrom 验证任意两点构造归一化矩形。
+func TestRectFrom(t *testing.T) {
+	r := rectFrom(image.Point{X: 30, Y: 40}, image.Point{X: 10, Y: 20})
+	if r.Min.X != 10 || r.Min.Y != 20 || r.Max.X != 30 || r.Max.Y != 40 {
+		t.Errorf("rectFrom = %v", r)
+	}
+}
+
+// TestFormatNames 验证尺寸预设名列表。
+func TestSizePresetNames(t *testing.T) {
+	names := SizePresetNames()
+	want := "原始,1920,1280,1024,800,自定义"
+	if got := strings.Join(names, ","); got != want {
+		t.Errorf("SizePresetNames() = %q, 期望 %q", got, want)
+	}
+}
+
 func TestFormatNames(t *testing.T) {
 	names := FormatNames()
 	want := "BMP,GIF,JPEG,PNG,TIFF,WEBP" // 字典序，注册表契约保证稳定
