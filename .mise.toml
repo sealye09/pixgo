@@ -1,0 +1,30 @@
+#:schema https://mise.jdx.dev/schema/mise.json
+
+[tools]
+go = "1.27.3"
+golangci-lint = "2.15.0"
+lefthook = "2.2.2"
+
+[tasks.dev]
+description = "开发模式运行应用（热重载）"
+run = "go tool mygo dev"
+
+[tasks.build]
+description = "打包桌面应用"
+run = "go tool mygo build"
+
+[tasks.test]
+description = "运行全部测试（视图测试无需窗口）"
+run = "go test ./..."
+
+[tasks.lint]
+description = "代码静态检查"
+run = "golangci-lint run"
+
+[tasks.fmt]
+description = "格式化 Go 代码"
+run = "golangci-lint fmt"
+
+[tasks.check]
+description = "格式检查 + 静态检查 + 测试"
+run = ["golangci-lint run", "go test ./..."]
