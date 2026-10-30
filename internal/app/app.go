@@ -38,6 +38,10 @@ type App struct {
 	total   int
 	failed  int
 	message string
+
+	pv     preview // 对比预览面板状态
+	simGen int     // 预览模拟的代数，用于丢弃过期结果
+	toasts []string
 }
 
 // New 创建应用状态，目标格式默认 JPEG、质量 85。
@@ -75,7 +79,13 @@ func (a *App) AddFiles() {
 		if err != nil || len(paths) == 0 {
 			return // 用户取消
 		}
-		a.dispatch(func() { a.addPaths(paths) })
+		a.dispatch(func() {
+			if n := a.addPaths(paths); n > 0 {
+				a.toast(fmt.Sprintf("已添加 %d 张图片", n))
+			} else {
+				a.toast("所选图片均已在列表中")
+			}
+		})
 	}()
 }
 
@@ -102,8 +112,13 @@ func (a *App) Clear() {
 	if a.running {
 		return
 	}
+	if len(a.rows) == 0 {
+		return
+	}
 	a.rows = nil
+	a.pv = preview{}
 	a.resetStats()
+	a.toast("已清空列表")
 }
 
 // Remove 删除指定行。
@@ -112,6 +127,11 @@ func (a *App) Remove(i int) {
 		return
 	}
 	a.rows = append(a.rows[:i], a.rows[i+1:]...)
+	if a.pv.idx == i {
+		a.pv = preview{} // 正在预览的行被移除，关闭面板
+	} else if a.pv.idx > i {
+		a.pv.idx-- // 保持指向同一张图
+	}
 }
 
 // Start 以当前设置对所有文件发起转换，异步执行并汇报进度。
@@ -149,11 +169,13 @@ func (a *App) Start() {
 
 // --- 以下方法仅在主线程调用 ---
 
-func (a *App) addPaths(paths []string) {
+// addPaths 把文件加入列表（去重），返回新添加的数量。
+func (a *App) addPaths(paths []string) int {
 	seen := make(map[string]bool, len(a.rows))
 	for _, p := range a.rows {
 		seen[p.job.SourcePath] = true
 	}
+	added := 0
 	for _, p := range paths {
 		p = filepath.Clean(p)
 		if seen[p] {
@@ -161,7 +183,9 @@ func (a *App) addPaths(paths []string) {
 		}
 		seen[p] = true
 		a.rows = append(a.rows, row{job: core.Job{SourcePath: p}})
+		added++
 	}
+	return added
 }
 
 func (a *App) apply(o core.Outcome) {
@@ -185,6 +209,42 @@ func (a *App) apply(o core.Outcome) {
 func (a *App) finish() {
 	a.running = false
 	a.message = fmt.Sprintf("完成：%d 成功，%d 失败", a.total-a.failed, a.failed)
+	a.toast(a.message)
+}
+
+// toast 排队一条轻提示，视图每帧取走并显示（主线程调用）。
+func (a *App) toast(msg string) { a.toasts = append(a.toasts, msg) }
+
+// takeToasts 取走全部待显示的提示。
+func (a *App) takeToasts() []string {
+	if len(a.toasts) == 0 {
+		return nil
+	}
+	msgs := a.toasts
+	a.toasts = nil
+	return msgs
+}
+
+// addDropped 把拖入窗口的文件加入列表，忽略非图片格式。
+func (a *App) addDropped(paths []string) {
+	allow := make(map[string]bool)
+	for _, ext := range decodableExts() {
+		allow[ext] = true
+	}
+	var imgs []string
+	for _, p := range paths {
+		ext := strings.ToLower(filepath.Ext(p))
+		if allow[ext] {
+			imgs = append(imgs, p)
+		}
+	}
+	if len(imgs) == 0 {
+		a.toast("拖入的文件不是支持的图片格式")
+		return
+	}
+	if n := a.addPaths(imgs); n > 0 {
+		a.toast(fmt.Sprintf("已添加 %d 张图片", n))
+	}
 }
 
 func (a *App) resetStats() {

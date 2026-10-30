@@ -15,6 +15,13 @@ mise run check  # lint + test
 mise run build  # 打包应用（输出到 build/）
 ```
 
+## 功能
+
+- **压缩与转换**：JPEG / PNG / GIF / BMP / TIFF / WebP 互转，质量滑块、最大宽度等比缩放、输出目录可选
+- **对比预览**：单张图片前后对比，分割线可拖动（左为当前设置的模拟输出、右为原图），实时显示体积与尺寸统计
+- **WebP**：编码为无损 VP8L（纯 Go 实现 [nativewebp](https://github.com/HugoSmits86/nativewebp)，无 cgo）；解码任意来源
+- **顺手细节**：把图片拖进窗口即可添加、轻提示（toast）、悬停提示、空列表引导、失败红色/成功绿色状态
+
 ## 架构
 
 ```
@@ -26,7 +33,7 @@ internal/
 ```
 
 新增格式只需在 `internal/imgfmt` 新增一个文件并调用 `Register`，UI 与管线无需改动。
-后续可扩展：WebP/AVIF 编码（cgo codec）、动图转换、EXIF 方向、拖拽导入（MyGo 原生支持 DnD）等。
+后续可扩展：WebP/AVIF 有损编码（cgo codec）、动图转换、EXIF 方向等。
 
 ## 工程化
 
@@ -38,7 +45,7 @@ internal/
 ## 已知限制
 
 - GIF 只处理首帧，动图转换会丢失动画。
-- WebP 仅支持解码（作为来源）；编码需要 cgo libwebp，架构上已预留注册位。
+- WebP 编码为无损 VP8L；有损 VP8（更小体积）需要 cgo libwebp，暂不支持。
 - 未处理 EXIF 方向信息，带方向标记的手机照片转换后可能横竖颠倒。
 
 ## License

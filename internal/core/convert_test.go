@@ -141,6 +141,26 @@ func TestConvertErrors(t *testing.T) {
 	})
 }
 
+func TestSimulateFrom(t *testing.T) {
+	dir := t.TempDir()
+	src := writePNG(t, dir, "sim.png", 64, 48)
+
+	m, err := DecodeFile(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, size, err := SimulateFrom(Resize(m, 32), "jpeg", 80)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if size <= 0 {
+		t.Error("编码字节数应大于 0")
+	}
+	if b := out.Bounds(); b.Dx() != 32 || b.Dy() != 24 {
+		t.Errorf("模拟输出尺寸 = %v, 期望 32x24", b)
+	}
+}
+
 func TestRun(t *testing.T) {
 	dir := t.TempDir()
 	var jobs []Job

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"fmt"
 	"image"
 	"io"
@@ -92,6 +93,45 @@ func decodeImage(r io.Reader, ext string) (image.Image, error) {
 func mustFormatName(ext string) string {
 	f, _ := imgfmt.ByExtension(ext)
 	return f.Name
+}
+
+// DecodeFile 解码磁盘上的图片文件（按扩展名选解码器，未注册则嗅探）。
+func DecodeFile(path string) (image.Image, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("打开文件失败: %w", err)
+	}
+	defer func() { _ = f.Close() }()
+	m, err := decodeImage(f, filepath.Ext(path))
+	if err != nil {
+		return nil, fmt.Errorf("解码 %s 失败: %w", filepath.Base(path), err)
+	}
+	return m, nil
+}
+
+// Resize 等比缩小到最大宽度；maxWidth<=0 或不超宽时原样返回（不放大）。
+func Resize(m image.Image, maxWidth int) image.Image {
+	return resizeToMaxWidth(m, maxWidth)
+}
+
+// SimulateFrom 用目标格式与质量把已解码图像编码到内存后再解码回来，
+// 返回结果图像与编码字节数，供预览对比；不写出文件。
+func SimulateFrom(m image.Image, target string, quality int) (image.Image, int64, error) {
+	enc, err := imgfmt.EncoderOf(target)
+	if err != nil {
+		return nil, 0, err
+	}
+	var buf bytes.Buffer
+	if err := enc(&buf, m, imgfmt.EncodeOptions{Quality: quality}); err != nil {
+		return nil, 0, fmt.Errorf("编码 %s 失败: %w", target, err)
+	}
+	size := int64(buf.Len())
+	// 解码会消费 buf，字节数须在回读前取出。
+	out, _, err := image.Decode(&buf)
+	if err != nil {
+		return nil, 0, fmt.Errorf("回读 %s 失败: %w", target, err)
+	}
+	return out, size, nil
 }
 
 // resizeToMaxWidth 在超出最大宽度时按比例缩小，使用 Catmull-Rom 保证缩放质量。
