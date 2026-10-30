@@ -50,7 +50,7 @@ func TestFormatsOrder(t *testing.T) {
 			t.Errorf("EncodableFormats 中混入不可编码格式 %s", f.Name)
 		}
 	}
-	for _, want := range []string{"jpeg", "png", "gif", "bmp", "tiff"} {
+	for _, want := range []string{"jpeg", "png", "gif", "bmp", "tiff", "webp"} {
 		found := false
 		for _, n := range names {
 			if n == want {
