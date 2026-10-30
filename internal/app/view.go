@@ -80,46 +80,39 @@ func (a *App) fileRow(c *ui.Context, i int) {
 	})
 }
 
-// settings 是转换设置区：每个参数一行 = 可见标签 + 控件 + 右侧说明文字。
+// settings 是转换设置区：Field 提供可见标签，悬停行上任意位置查看说明。
 func (a *App) settings(c *ui.Context, t *ui.Theme) {
-	a.paramRow(c, t, "目标格式", "转换后的图片格式；JPEG 有损可调质量，WebP 为无损", func() {
-		ui.Select(c, &a.targetFormat, FormatNames()).
-			Tooltip("选择输出格式；WebP 为无损编码")
-	})
+	ui.Field(c, "目标格式", func() {
+		ui.Select(c, &a.targetFormat, FormatNames())
+	}).Tooltip("转换后的图片格式；JPEG 有损可调质量，WebP 为无损").Grow(1)
+
 	if a.QualityVisible() {
-		a.paramRow(c, t, "质量", "数值越低体积越小、画质越差；仅对 JPEG 生效", func() {
+		ui.Field(c, "质量", func() {
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-				ui.StepSlider(c, &a.quality, 10, 100, 5).
-					Tooltip("数值越低体积越小、画质越差")
+				// 滑块随窗口拉伸，保持足够长的调节行程。
+				ui.StepSlider(c, &a.quality, 10, 100, 5).Grow(1)
 				ui.Textf(c, "%d", int(a.quality)).Width(28).TextAlign(ui.Center)
 			})
-		})
+		}).Tooltip("数值越低体积越小、画质越差；仅对 JPEG 生效").Grow(1)
 	}
-	a.paramRow(c, t, "最大宽度（像素）", "超过此宽度的图片会等比缩小；0 表示保持原尺寸", func() {
-		ui.NumberInput(c, &a.maxWidth, 0, 10000, 50).
-			Tooltip("超过此宽度的图片等比缩小；0 表示不缩放")
-	})
-	a.paramRow(c, t, "输出目录", "留空则保存到原图所在目录；点「选择…」指定其他目录", func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Grow(1).Children(func() {
+
+	ui.Field(c, "最大宽度（像素）", func() {
+		ui.NumberInput(c, &a.maxWidth, 0, 10000, 50)
+	}).Tooltip("超过此宽度的图片会等比缩小；0 表示保持原尺寸").Grow(1)
+
+	ui.Field(c, "输出目录", func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.TextInput(c, &a.outputDir).Placeholder("默认保存到原图所在目录").Grow(1)
-			if ui.Button(c, "选择…").Tooltip("选择输出目录").Clicked() {
+			if ui.Button(c, "选择…").Clicked() {
 				a.PickOutputDir()
 			}
 		})
-	})
+	}).Tooltip("留空则保存到原图所在目录；点「选择…」指定其他目录").Grow(1)
 
 	// WebP 不显示质量滑块，补充说明其编码方式。
 	if f, ok := imgfmt.ByName(strings.ToLower(a.targetFormat)); ok && f.Name == "webp" {
 		ui.Text(c, "WebP 输出为无损编码，体积通常远小于 PNG").TextColor(t.TextMuted)
 	}
-}
-
-// paramRow 渲染一个参数行：Field 提供可见标签与控件，右侧固定宽列放说明文字。
-func (a *App) paramRow(c *ui.Context, t *ui.Theme, label, hint string, control func()) {
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		ui.Field(c, label, control).Grow(1)
-		ui.Text(c, hint).TextColor(t.TextMuted).Width(300)
-	})
 }
 
 // actions 是底部操作栏：添加、清空、开始转换，以及进度与状态。
