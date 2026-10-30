@@ -16,8 +16,10 @@ type Job struct {
 	TargetFormat string
 	// Quality 是编码质量 1-100，0 表示默认；仅对支持质量的格式生效。
 	Quality int
-	// MaxWidth 是输出图片的最大宽度（像素），超出则等比缩小；0 表示不缩放。
-	MaxWidth int
+	// MaxWidth 与 MaxHeight 是输出图片的最大宽/高（像素），超出则等比缩小
+	// 约束到范围内（不放大）；两者均为 0 表示不缩放。
+	MaxWidth  int
+	MaxHeight int
 	// Crop 是在源图上裁剪的区域（像素坐标）；nil 表示不裁剪。
 	Crop *image.Rectangle
 	// Suffix 追加在输出文件名（不含扩展名）之后；空串使用 DefaultSuffix。

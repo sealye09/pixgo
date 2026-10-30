@@ -38,7 +38,7 @@ func Convert(j Job) (Result, error) {
 	if j.Crop != nil {
 		m = CropImg(m, *j.Crop)
 	}
-	m = resizeToMaxWidth(m, j.MaxWidth)
+	m = resizeToFit(m, j.MaxWidth, j.MaxHeight)
 
 	target, ok := imgfmt.ByName(j.TargetFormat)
 	if !ok {
@@ -113,9 +113,9 @@ func DecodeFile(path string) (image.Image, error) {
 	return m, nil
 }
 
-// Resize 等比缩小到最大宽度；maxWidth<=0 或不超宽时原样返回（不放大）。
-func Resize(m image.Image, maxWidth int) image.Image {
-	return resizeToMaxWidth(m, maxWidth)
+// Resize 等比缩小到 maxW×maxH 约束内；两个约束均可为 0（不生效），不放大。
+func Resize(m image.Image, maxW, maxH int) image.Image {
+	return resizeToFit(m, maxW, maxH)
 }
 
 // CropImg 裁剪图像到指定区域（自动与图像范围求交），返回重定位到原点的新图像。
@@ -126,6 +126,29 @@ func CropImg(m image.Image, r image.Rectangle) image.Image {
 	}
 	dst := image.NewNRGBA(image.Rect(0, 0, r.Dx(), r.Dy()))
 	imgdraw.Draw(dst, dst.Bounds(), m, r.Min, imgdraw.Src)
+	return dst
+}
+
+// resizeToFit 等比缩小，使图像同时落入 maxW 与 maxH 约束（仅缩小不放大）。
+func resizeToFit(m image.Image, maxW, maxH int) image.Image {
+	if maxW <= 0 && maxH <= 0 {
+		return m
+	}
+	b := m.Bounds()
+	s := 1.0
+	if maxW > 0 && b.Dx() > maxW {
+		s = min(s, float64(maxW)/float64(b.Dx()))
+	}
+	if maxH > 0 && b.Dy() > maxH {
+		s = min(s, float64(maxH)/float64(b.Dy()))
+	}
+	if s >= 1 {
+		return m
+	}
+	newW := max(int(float64(b.Dx())*s), 1)
+	newH := max(int(float64(b.Dy())*s), 1)
+	dst := image.NewNRGBA(image.Rect(0, 0, newW, newH))
+	draw.CatmullRom.Scale(dst, dst.Bounds(), m, b, draw.Over, nil)
 	return dst
 }
 
@@ -147,25 +170,6 @@ func SimulateFrom(m image.Image, target string, quality int) (image.Image, int64
 		return nil, 0, fmt.Errorf("回读 %s 失败: %w", target, err)
 	}
 	return out, size, nil
-}
-
-// resizeToMaxWidth 在超出最大宽度时按比例缩小，使用 Catmull-Rom 保证缩放质量。
-func resizeToMaxWidth(m image.Image, maxWidth int) image.Image {
-	if maxWidth <= 0 {
-		return m
-	}
-	b := m.Bounds()
-	if b.Dx() <= maxWidth {
-		return m
-	}
-	newW := maxWidth
-	newH := b.Dy() * maxWidth / b.Dx()
-	if newH < 1 {
-		newH = 1
-	}
-	dst := image.NewNRGBA(image.Rect(0, 0, newW, newH))
-	draw.CatmullRom.Scale(dst, dst.Bounds(), m, b, draw.Over, nil)
-	return dst
 }
 
 // outputPath 组合输出路径：输出目录（默认源目录）+ 原名 + 后缀 + 目标扩展名。

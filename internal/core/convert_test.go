@@ -82,6 +82,41 @@ func TestConvertResize(t *testing.T) {
 	}
 }
 
+// TestConvertResizeHeight 验证高度约束与宽高双约束取更严的一个。
+func TestConvertResizeHeight(t *testing.T) {
+	dir := t.TempDir()
+
+	// 仅高度约束：200x100 → 100x50
+	src := writePNG(t, dir, "h.png", 200, 100)
+	res, err := Convert(Job{SourcePath: src, TargetFormat: "png", MaxHeight: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := loadImage(t, res.OutputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := m.Bounds(); b.Dx() != 100 || b.Dy() != 50 {
+		t.Errorf("仅高度约束尺寸 = %v, 期望 100x50", b)
+	}
+
+	// 双约束取更严的：200x100 → MaxWidth 150 / MaxHeight 25 → 50x25
+	src2 := writePNG(t, dir, "wh.png", 200, 100)
+	res2, err := Convert(Job{
+		SourcePath: src2, TargetFormat: "png", MaxWidth: 150, MaxHeight: 25,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := loadImage(t, res2.OutputPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := m2.Bounds(); b.Dx() != 50 || b.Dy() != 25 {
+		t.Errorf("双约束尺寸 = %v, 期望 50x25", b)
+	}
+}
+
 func TestConvertNoUpscale(t *testing.T) {
 	dir := t.TempDir()
 	src := writePNG(t, dir, "small.png", 40, 30)
@@ -149,7 +184,7 @@ func TestSimulateFrom(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	out, size, err := SimulateFrom(Resize(m, 32), "jpeg", 80)
+	out, size, err := SimulateFrom(Resize(m, 32, 0), "jpeg", 80)
 	if err != nil {
 		t.Fatal(err)
 	}
