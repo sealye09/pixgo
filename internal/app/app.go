@@ -4,6 +4,8 @@ package app
 
 import (
 	"fmt"
+	"image"
+	"os"
 	"path/filepath"
 	"pixgo/internal/core"
 	"pixgo/internal/imgfmt"
@@ -31,7 +33,9 @@ type App struct {
 	targetFormat string  // 展示名（大写），如 "JPEG"
 	quality      float64 // 1-100
 	sizePreset   string  // 尺寸预设名，见 sizePresets
-	maxWidth     float64 // 0 表示不缩放
+	maxWidth     float64 // 输出最大宽（像素），0 表示不限制
+	maxHeight    float64 // 输出最大高（像素），0 表示不限制
+	srcW, srcH   int     // 单张源图的像素尺寸（宽高联动换算用），未知为 0
 	outputDir    string
 
 	running bool
@@ -122,6 +126,7 @@ func (a *App) Clear() {
 	}
 	a.rows = nil
 	a.pv = preview{}
+	a.srcW, a.srcH = 0, 0
 	a.resetStats()
 	a.toast("已清空列表")
 }
@@ -137,6 +142,7 @@ func (a *App) Remove(i int) {
 	} else if a.pv.idx > i {
 		a.pv.idx-- // 保持指向同一张图
 	}
+	a.refreshDims()
 }
 
 // Start 以当前设置对所有文件发起转换，异步执行并汇报进度。
@@ -156,6 +162,7 @@ func (a *App) Start() {
 			TargetFormat: target,
 			Quality:      int(a.quality),
 			MaxWidth:     int(a.maxWidth),
+			MaxHeight:    int(a.maxHeight),
 			Crop:         a.rows[i].job.Crop,
 			OutputDir:    strings.TrimSpace(a.outputDir),
 		}
@@ -191,7 +198,35 @@ func (a *App) addPaths(paths []string) int {
 		a.rows = append(a.rows, row{job: core.Job{SourcePath: p}})
 		added++
 	}
+	if added > 0 {
+		a.refreshDims()
+	}
 	return added
+}
+
+// refreshDims 在恰好一张图时后台读取源图像素尺寸，供宽高联动换算。
+func (a *App) refreshDims() {
+	if a.NumFiles() != 1 {
+		a.srcW, a.srcH = 0, 0
+		return
+	}
+	path := a.rows[0].job.SourcePath
+	go func() {
+		f, err := os.Open(path)
+		if err != nil {
+			return
+		}
+		defer func() { _ = f.Close() }()
+		cfg, _, err := image.DecodeConfig(f)
+		if err != nil {
+			return
+		}
+		a.dispatch(func() {
+			if a.NumFiles() == 1 && a.rows[0].job.SourcePath == path {
+				a.srcW, a.srcH = cfg.Width, cfg.Height
+			}
+		})
+	}()
 }
 
 func (a *App) apply(o core.Outcome) {
@@ -282,14 +317,31 @@ func SizePresetNames() []string {
 	return names
 }
 
-// applySizePreset 在用户切换尺寸预设后更新最大宽度；
-// 「自定义」保留输入框中的当前值。
+// applySizePreset 在用户切换尺寸预设后更新输出宽高；
+// 「自定义」保留输入框中的当前值。高度按源图长宽比联动。
 func (a *App) applySizePreset() {
 	for _, p := range sizePresets {
 		if p.label == a.sizePreset && p.width >= 0 {
 			a.maxWidth = float64(p.width)
+			a.maxHeight = a.heightFor(a.maxWidth)
 		}
 	}
+}
+
+// heightFor 按源图长宽比由宽度换算等比高度；尺寸未知或宽度为 0 时返回 0。
+func (a *App) heightFor(w float64) float64 {
+	if a.srcW > 0 && a.srcH > 0 && w > 0 {
+		return float64(int(w*float64(a.srcH)/float64(a.srcW) + 0.5))
+	}
+	return 0
+}
+
+// widthFor 按源图长宽比由高度换算等比宽度；尺寸未知或高度为 0 时返回 0。
+func (a *App) widthFor(h float64) float64 {
+	if a.srcW > 0 && a.srcH > 0 && h > 0 {
+		return float64(int(h*float64(a.srcW)/float64(a.srcH) + 0.5))
+	}
+	return 0
 }
 
 // SizeEnabled 表示调整大小是否可用：仅单张图片时支持。

@@ -81,33 +81,54 @@ func TestViewShowsOutcome(t *testing.T) {
 	}
 }
 
-// TestSizePreset 验证尺寸预设到最大宽度的映射。
+// TestSizePreset 验证尺寸预设到输出宽高的映射（高度按源图长宽比联动）。
 func TestSizePreset(t *testing.T) {
 	a := New()
+	a.srcW, a.srcH = 200, 100 // 2:1
 	for _, tc := range []struct {
 		preset string
-		want   int
+		wantW  int
+		wantH  int
 	}{
-		{"原始", 0},
-		{"1920", 1920},
-		{"800", 800},
+		{"原始", 0, 0},
+		{"1920", 1920, 960},
+		{"800", 800, 400},
 	} {
 		a.sizePreset = tc.preset
 		a.applySizePreset()
-		if int(a.maxWidth) != tc.want {
-			t.Errorf("预设 %s → maxWidth %d, 期望 %d", tc.preset, int(a.maxWidth), tc.want)
+		if int(a.maxWidth) != tc.wantW || int(a.maxHeight) != tc.wantH {
+			t.Errorf("预设 %s → %dx%d, 期望 %dx%d",
+				tc.preset, int(a.maxWidth), int(a.maxHeight), tc.wantW, tc.wantH)
 		}
 	}
 	// 自定义保留当前输入值
-	a.maxWidth = 640
+	a.maxWidth, a.maxHeight = 640, 320
 	a.sizePreset = "自定义"
 	a.applySizePreset()
-	if int(a.maxWidth) != 640 {
-		t.Errorf("自定义预设不应修改当前值, got %d", int(a.maxWidth))
+	if int(a.maxWidth) != 640 || int(a.maxHeight) != 320 {
+		t.Errorf("自定义预设不应修改当前值, got %dx%d", int(a.maxWidth), int(a.maxHeight))
+	}
+	// 源图尺寸未知时预设只设宽度
+	a2 := New()
+	a2.sizePreset = "800"
+	a2.applySizePreset()
+	if int(a2.maxWidth) != 800 || int(a2.maxHeight) != 0 {
+		t.Errorf("未知尺寸时预设应只设宽度, got %dx%d", int(a2.maxWidth), int(a2.maxHeight))
+	}
+	// 手动编辑联动
+	a3 := New()
+	a3.srcW, a3.srcH = 300, 150
+	a3.maxWidth = 100
+	a3.maxHeight = a3.heightFor(a3.maxWidth)
+	if int(a3.maxHeight) != 50 {
+		t.Errorf("heightFor = %d, 期望 50", int(a3.maxHeight))
+	}
+	if int(a3.widthFor(50)) != 100 {
+		t.Errorf("widthFor = %d, 期望 100", int(a3.widthFor(50)))
 	}
 }
 
-// TestApplyCrop 验证裁剪应用：源图更新、任务记录原始坐标、重新模拟被触发。
+// TestApplyCrop 验证裁剪应用：源图更新、任务记录原始坐标、单张时联动尺寸刷新。
 func TestApplyCrop(t *testing.T) {
 	dir := t.TempDir()
 	src := filepath.Join(dir, "c.png")
@@ -117,7 +138,10 @@ func TestApplyCrop(t *testing.T) {
 	jobs := make(chan func(), 8)
 	a.dispatch = func(f func()) { jobs <- f }
 	a.addPaths([]string{src})
-	a.OpenPreview(0)
+	a.OpenCrop(0)
+	if a.pv.tab != 1 {
+		t.Fatal("列表裁剪按钮应打开裁剪页")
+	}
 
 	// 用一张真实解码图作为源缓存（模拟真实预览流程）
 	m, err := core.DecodeFile(src)
@@ -125,22 +149,30 @@ func TestApplyCrop(t *testing.T) {
 		t.Fatal(err)
 	}
 	a.pv.srcImg = m
-	a.pv.cropMode = true
-	a.SetCropDrag(image.Point{X: 10, Y: 20}, image.Point{X: 60, Y: 70})
-	if !a.HasCropSelection() {
-		t.Fatal("框选后应有选区")
+	a.ensureCropBox() // 默认框应为整张图（未设置输出宽高）
+	if b := a.pv.cropRect; b != m.Bounds() {
+		t.Fatalf("默认选区应为整张图, got %v", b)
 	}
+	// 模拟拖动 west 边把选区左边缘拖到 x=10（画布 100x80 恰好 1:1 映射像素）
+	a.pv.crop.mode = cropW
+	a.pv.crop.orig = a.pv.cropRect
+	a.CropFrame(ui.Rect{X: 0, Y: 0, W: 100, H: 80}, true, 10, 40)
 	a.ApplyCrop()
 
-	if a.pv.cropMode {
-		t.Error("应用裁剪后应退出裁剪模式")
+	if !a.pv.cropRect.Empty() {
+		t.Error("应用裁剪后选区应清空（待重新生成默认框）")
 	}
-	if b := a.pv.srcImg.Bounds(); b.Dx() != 50 || b.Dy() != 50 {
-		t.Errorf("源图应被裁剪为 50x50, got %v", b)
+	if b := a.pv.srcImg.Bounds(); b.Dx() != 90 || b.Dy() != 80 {
+		t.Errorf("源图应被裁剪为 90x80, got %v", b)
 	}
 	crop := a.rows[0].job.Crop
-	if crop == nil || crop.Min.X != 10 || crop.Min.Y != 20 || crop.Dx() != 50 || crop.Dy() != 50 {
+	if crop == nil || crop.Min.X != 10 || crop.Min.Y != 0 || crop.Dx() != 90 || crop.Dy() != 80 {
 		t.Errorf("任务应记录原始文件坐标的裁剪区, got %v", crop)
+	}
+	// 应用后默认框重新生成为新源图的全图
+	a.ensureCropBox()
+	if b := a.pv.cropRect; b.Dx() != 90 || b.Dy() != 80 {
+		t.Errorf("应用后应重新生成默认选区, got %v", b)
 	}
 }
 
@@ -192,13 +224,17 @@ func TestPreviewFlow(t *testing.T) {
 	if !a.pv.busy {
 		t.Fatalf("应开始模拟, err=%q", a.pv.err)
 	}
-	select {
-	case f := <-jobs:
-		f() // 在测试 goroutine 上回填，无竞争
-	case <-time.After(5 * time.Second):
-		t.Fatal("等待模拟结果超时")
+	// 排空回填队列：addPaths 的尺寸探测也会 dispatch，直到模拟结果落地。
+	deadline := time.After(5 * time.Second)
+	for a.pv.busy {
+		select {
+		case f := <-jobs:
+			f() // 在测试 goroutine 上回填，无竞争
+		case <-deadline:
+			t.Fatal("等待模拟结果超时")
+		}
 	}
-	if a.pv.busy || a.pv.err != "" {
+	if a.pv.err != "" {
 		t.Fatalf("模拟未成功: busy=%v err=%q", a.pv.busy, a.pv.err)
 	}
 	tt.Frame()

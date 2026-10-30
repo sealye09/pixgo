@@ -15,7 +15,8 @@ import (
 // 后台模拟的结果通过 dispatch 送回，过期的结果按代数丢弃。
 type preview struct {
 	idx   int     // 预览的行下标
-	open  bool    // Modal 的开关（Escape/点击背景会置 false）
+	open  bool    // 面板是否打开
+	tab   int     // 0 对比预览，1 裁剪
 	split float64 // 分割位置 0-100
 
 	busy bool
@@ -30,34 +31,39 @@ type preview struct {
 	srcImg    image.Image
 	loadedKey string      // srcImg 对应的文件路径
 	srcSize   int64       // 源文件字节数
-	fitImg    image.Image // 已按宽度缩放的图
+	fitImg    image.Image // 已按尺寸约束缩放的图
 	fitSrc    string      // fitImg 来自哪个文件
 	fitW      int         // fitImg 对应的最大宽度
+	fitH      int         // fitImg 对应的最大高度
 
 	simFmt  string // 上次模拟的格式
 	simQ    int    // 上次模拟的质量
 	simW    int    // 上次模拟的最大宽度
+	simH    int    // 上次模拟的最大高度
 	simCrop int    // 上次模拟时的裁剪版本号
 
 	// 裁剪
-	cropMode bool            // 正在框选裁剪区域
-	cropRect image.Rectangle // 框选中的区域（当前源图像素坐标）；Empty 表示未框选
-	dragFrom image.Point     // 框选起点；零值表示未在拖动
+	cropRect image.Rectangle // 选区（当前源图像素坐标）；Empty 表示待生成默认框
+	crop     cropDrag        // 拖动状态
 	cropRev  int             // 裁剪版本号，纳入模拟键以触发重新生成
+	canvas   ui.Rect         // 上一帧裁剪画布的范围（悬停手柄检测用）
+	px, py   float32         // 上一帧指针在画布内的位置
 }
 
 // simJob 是一次预览模拟的输入快照，交给后台 goroutine，主线程可继续改状态。
 type simJob struct {
-	gen      int
-	path     string
-	format   string
-	quality  int
-	maxWidth int
+	gen       int
+	path      string
+	format    string
+	quality   int
+	maxWidth  int
+	maxHeight int
 
 	src    image.Image // 已缓存的原图（可能为 nil）
 	loaded bool        // src 有效且对应 path
 	fit    image.Image // 已缓存的缩放结果（需来自同一文件）
 	fitW   int
+	fitH   int
 }
 
 // simResult 是模拟的输出。
@@ -69,13 +75,15 @@ type simResult struct {
 	srcSize    int64
 	fit        image.Image
 	fitW       int
+	fitH       int
 	out        image.Image
 	outSize    int64
 	outW, outH int
 
-	format   string
-	quality  int
-	maxWidth int
+	format    string
+	quality   int
+	maxWidth  int
+	maxHeight int
 }
 
 // OpenPreview 打开指定行的对比预览。
@@ -91,6 +99,14 @@ func (a *App) OpenPreview(i int) {
 	a.pv = preview{idx: i, open: true, split: 50}
 }
 
+// OpenCrop 打开指定行的裁剪视图（与对比预览共用面板，切到裁剪页）。
+func (a *App) OpenCrop(i int) {
+	a.OpenPreview(i)
+	if a.pv.open {
+		a.pv.tab = 1
+	}
+}
+
 // previewPath 返回当前预览的源文件路径。
 func (a *App) previewPath() string {
 	if a.pv.idx < 0 || a.pv.idx >= len(a.rows) {
@@ -103,12 +119,13 @@ func (a *App) previewPath() string {
 // 由视图每帧调用；busy 期间只标记，模拟完成后下一帧自动补跑最新设置。
 func (a *App) maybeSimulate() {
 	pv := &a.pv
-	if !pv.open || pv.busy || pv.err != "" {
-		return
+	if !pv.open || pv.busy || pv.err != "" || pv.crop.mode != cropNone {
+		return // 拖动裁剪框时不重新生成
 	}
 	format := strings.ToLower(a.targetFormat)
-	q, w := int(a.quality), int(a.maxWidth)
-	if pv.outB != nil && pv.simFmt == format && pv.simQ == q && pv.simW == w && pv.simCrop == pv.cropRev {
+	q, w, h := int(a.quality), int(a.maxWidth), int(a.maxHeight)
+	if pv.outB != nil && pv.simFmt == format && pv.simQ == q && pv.simW == w &&
+		pv.simH == h && pv.simCrop == pv.cropRev {
 		return // 已是当前设置的结果
 	}
 	path := a.previewPath()
@@ -116,9 +133,9 @@ func (a *App) maybeSimulate() {
 		return
 	}
 	job := simJob{
-		gen: a.simGen, path: path, format: format, quality: q, maxWidth: w,
+		gen: a.simGen, path: path, format: format, quality: q, maxWidth: w, maxHeight: h,
 		src: pv.srcImg, loaded: pv.loadedKey == path && pv.srcImg != nil,
-		fit: pv.fitImg, fitW: pv.fitW,
+		fit: pv.fitImg, fitW: pv.fitW, fitH: pv.fitH,
 	}
 	if pv.fitSrc != path {
 		job.fit = nil // 缩放缓存来自别的文件
@@ -132,7 +149,7 @@ func (a *App) maybeSimulate() {
 
 // runSim 在后台执行：按需解码原图 → 按需缩放 → 编码到内存 → 解码回读。
 func runSim(j simJob) simResult {
-	r := simResult{gen: j.gen, format: j.format, quality: j.quality, maxWidth: j.maxWidth}
+	r := simResult{gen: j.gen, format: j.format, quality: j.quality, maxWidth: j.maxWidth, maxHeight: j.maxHeight}
 
 	m := j.src
 	if !j.loaded {
@@ -150,10 +167,10 @@ func runSim(j simJob) simResult {
 	}
 
 	fit := j.fit
-	if j.fit == nil || j.fitW != j.maxWidth {
-		fit = core.Resize(m, j.maxWidth)
+	if j.fit == nil || j.fitW != j.maxWidth || j.fitH != j.maxHeight {
+		fit = core.Resize(m, j.maxWidth, j.maxHeight)
 		r.fit = fit
-		r.fitW = j.maxWidth
+		r.fitW, r.fitH = j.maxWidth, j.maxHeight
 	}
 
 	out, size, err := core.SimulateFrom(fit, j.format, j.quality)
@@ -188,11 +205,11 @@ func (a *App) applySim(r simResult) {
 	}
 	if r.fit != nil {
 		pv.fitImg = r.fit
-		pv.fitW = r.fitW
+		pv.fitW, pv.fitH = r.fitW, r.fitH
 		pv.fitSrc = pv.loadedKey
 	}
 	pv.outB = ui.NewBitmap(r.out)
-	pv.simFmt, pv.simQ, pv.simW, pv.simCrop = r.format, r.quality, r.maxWidth, pv.cropRev
+	pv.simFmt, pv.simQ, pv.simW, pv.simH, pv.simCrop = r.format, r.quality, r.maxWidth, r.maxHeight, pv.cropRev
 	pv.stats = simStats(pv.srcSize, r)
 }
 
@@ -215,37 +232,87 @@ func simStats(srcSize int64, r simResult) string {
 		humanSize(srcSize), humanSize(r.outSize), sign, pct, r.outW, r.outH, label)
 }
 
-// ToggleCrop 进入/退出裁剪模式；退出时丢弃未应用的框选。
-func (a *App) ToggleCrop() {
-	if a.running {
+// --- 裁剪 ---
+
+// ensureCropBox 保证裁剪页有选区：首次进入（或应用裁剪后）时
+// 按输出长宽比生成默认的可调节选区框。由裁剪页每帧调用。
+func (a *App) ensureCropBox() {
+	pv := &a.pv
+	if pv.tab != 1 || pv.srcImg == nil || !pv.cropRect.Empty() || pv.crop.mode != cropNone {
 		return
 	}
+	pv.cropRect = defaultCropRect(pv.srcImg.Bounds(), int(a.maxWidth), int(a.maxHeight))
+}
+
+// ResetCrop 把选区恢复为整张图。
+func (a *App) ResetCrop() {
+	if a.pv.srcImg == nil {
+		return
+	}
+	a.pv.cropRect = a.pv.srcImg.Bounds()
+}
+
+// CropFrame 处理裁剪画布的每帧指针输入（画布内屏幕坐标）。
+// 按下时按命中部位开始移动/缩放/新框选，拖动中持续更新选区。
+func (a *App) CropFrame(bounds ui.Rect, pressed bool, x, y float32) {
+	m := a.pv.srcImg
+	if m == nil {
+		return
+	}
+	a.pv.canvas, a.pv.px, a.pv.py = bounds, x, y
+	vm := cropViewMap{dr: fitContainRect(bounds, m.Bounds()), b: m.Bounds()}
+	if vm.dr.W <= 0 || vm.dr.H <= 0 {
+		return
+	}
+
+	if !pressed {
+		a.pv.crop.mode = cropNone
+		return
+	}
+
 	pv := &a.pv
-	pv.cropMode = !pv.cropMode
-	pv.dragFrom = image.Point{}
-	if !pv.cropMode {
-		pv.cropRect = image.Rectangle{}
+	pt := vm.toPix(x, y)
+	sel := vm.selRect(pv.cropRect)
+	if pv.crop.mode == cropNone {
+		h := hitHandle(sel, x, y)
+		pv.crop.mode = h
+		pv.crop.orig = pv.cropRect
+		pv.crop.anchor = pt
+		if h == cropDraw {
+			pv.cropRect = image.Rect(pt.X, pt.Y, pt.X, pt.Y)
+		}
+		return
+	}
+
+	switch pv.crop.mode {
+	case cropMove:
+		pv.cropRect = movedCrop(pv.crop.orig, pv.crop.anchor, pt, m.Bounds())
+	case cropDraw:
+		pv.cropRect = drawnCrop(pv.crop.anchor, pt, m.Bounds())
+	default:
+		pv.cropRect = resizeCrop(pv.crop.orig, pv.crop.mode, pt, m.Bounds())
 	}
 }
 
-// CropMode 表示是否处于裁剪框选模式。
-func (a *App) CropMode() bool { return a.pv.cropMode }
-
-// SetCropDrag 更新框选区域（源图像素坐标，自动按起点归一化）。
-// from 为零值坐标时表示本次拖动的起点。
-func (a *App) SetCropDrag(from, to image.Point) {
+// HoverCursor 返回裁剪画布当前指针处应显示的鼠标样式。
+// 依据上一帧记录的画布范围与指针位置命中交互部位；拖动中固定为该部位。
+func (a *App) HoverCursor() ui.Cursor {
 	pv := &a.pv
-	pv.dragFrom = from
-	pv.cropRect = rectFrom(from, to)
-}
-
-// DragSettled 在指针松开后清空拖动起点，保留已框选的区域。
-func (a *App) DragSettled() {
-	a.pv.dragFrom = image.Point{}
+	if pv.crop.mode != cropNone {
+		if pv.crop.mode == cropMove {
+			return ui.CursorGrabbing
+		}
+		return pv.crop.mode.cursor()
+	}
+	if pv.srcImg == nil {
+		return ui.CursorCrosshair
+	}
+	vm := cropViewMap{dr: fitContainRect(pv.canvas, pv.srcImg.Bounds()), b: pv.srcImg.Bounds()}
+	return hitHandle(vm.selRect(pv.cropRect), pv.px, pv.py).cursor()
 }
 
 // ApplyCrop 应用裁剪：裁剪源图缓存、把区域换算为原始文件坐标记录到任务，
-// 并递增版本号触发重新模拟。
+// 并递增版本号触发重新模拟。应用后裁剪页重新生成默认框。
 func (a *App) ApplyCrop() {
 	pv := &a.pv
 	if pv.cropRect.Empty() || pv.srcImg == nil {
@@ -264,11 +331,16 @@ func (a *App) ApplyCrop() {
 	pv.srcB = ui.NewBitmap(cropped)
 	pv.fitImg = nil // 缩放缓存失效
 	pv.cropRect = image.Rectangle{}
-	pv.cropMode = false
+	pv.crop.mode = cropNone
 	pv.cropRev++
 
 	if i := pv.idx; i >= 0 && i < len(a.rows) {
 		a.rows[i].job.Crop = &applied
+	}
+	// 单张图时同步宽高联动所用的源图尺寸。
+	if a.NumFiles() == 1 {
+		b := cropped.Bounds()
+		a.srcW, a.srcH = b.Dx(), b.Dy()
 	}
 }
 
