@@ -28,13 +28,28 @@ func (a *App) view(c *ui.Context) {
 	}
 	root.Children(func() {
 		a.header(c, t)
-		a.fileArea(c, t)
-		ui.Divider(c)
-		a.settings(c, t)
+		a.workSplit(c, t)
 		a.actions(c, t)
 	})
+}
 
-	a.previewModal(c)
+// workSplit 用可拖动的分割条划分预览/文件列表（上）与转换设置（下）。
+// 预览打开时上方面板切换为对比视图，下方的设置仍可交互，
+// 拖动质量滑块即实时重新生成模拟结果。
+func (a *App) workSplit(c *ui.Context, t *ui.Theme) {
+	ui.SplitVertical(c, &a.listHeight, func() {
+		if a.pv.open {
+			a.previewInline(c)
+			return
+		}
+		a.fileArea(c, t)
+	}, func() {
+		// 列表下方留出间隔。
+		ui.Box(c).Height(10)
+		ui.Column(c).Fill().Gap(8).Children(func() {
+			a.settings(c, t)
+		})
+	}).Fill()
 }
 
 // header 是标题栏：应用名、副标题与文件数徽标。
@@ -71,43 +86,77 @@ func (a *App) fileRow(c *ui.Context, i int) {
 		if a.Running() {
 			return // 转换中不提供行内操作
 		}
-		if ui.Button(c, "预览").Tooltip("对比原图与当前设置的效果").Clicked() {
+		if ui.Button(c, "预览").Clicked() {
 			a.OpenPreview(i)
 		}
-		if ui.Button(c, "✕").Tooltip("从列表移除").Clicked() {
+		if ui.Button(c, "✕").Clicked() {
 			a.Remove(i)
 		}
 	})
 }
 
-// settings 是转换设置区：Field 提供可见标签，悬停行上任意位置查看说明。
+// settings 是转换设置区：窗口较宽时双列排布，较窄时单列堆叠（响应式）。
 func (a *App) settings(c *ui.Context, t *ui.Theme) {
-	ui.Field(c, "目标格式", func() {
-		ui.Select(c, &a.targetFormat, FormatNames())
-	}).Tooltip("转换后的图片格式；JPEG 有损可调质量，WebP 为无损").Grow(1)
+	wide := false
+	if w, _ := c.Size(); w >= 940 {
+		wide = true
+	}
 
-	if a.QualityVisible() {
-		ui.Field(c, "质量", func() {
+	// 四个参数（cell），宽窄布局共用。
+	format := func() {
+		a.paramCell(c, "目标格式", func() {
+			ui.Select(c, &a.targetFormat, FormatNames())
+		})
+	}
+	quality := func() {
+		if !a.QualityVisible() {
+			return
+		}
+		a.paramCell(c, "质量", func() {
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				// 滑块随窗口拉伸，保持足够长的调节行程。
 				ui.StepSlider(c, &a.quality, 10, 100, 5).Grow(1)
 				ui.Textf(c, "%d", int(a.quality)).Width(28).TextAlign(ui.Center)
 			})
-		}).Tooltip("数值越低体积越小、画质越差；仅对 JPEG 生效").Grow(1)
+		})
+	}
+	maxWidth := func() {
+		a.paramCell(c, "最大宽度（像素）", func() {
+			ui.NumberInput(c, &a.maxWidth, 0, 10000, 50)
+		})
+	}
+	outDir := func() {
+		a.paramCell(c, "输出目录", func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.TextInput(c, &a.outputDir).Placeholder("默认保存到原图所在目录").Grow(1)
+				if ui.Button(c, "选择…").Clicked() {
+					a.PickOutputDir()
+				}
+			})
+		})
 	}
 
-	ui.Field(c, "最大宽度（像素）", func() {
-		ui.NumberInput(c, &a.maxWidth, 0, 10000, 50)
-	}).Tooltip("超过此宽度的图片会等比缩小；0 表示保持原尺寸").Grow(1)
-
-	ui.Field(c, "输出目录", func() {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.TextInput(c, &a.outputDir).Placeholder("默认保存到原图所在目录").Grow(1)
-			if ui.Button(c, "选择…").Clicked() {
-				a.PickOutputDir()
-			}
+	if wide {
+		// 宽窗口：质量与最大宽度左右排列，目标格式与输出目录一行。
+		ui.Column(c).Gap(10).Children(func() {
+			ui.Row(c).Gap(24).AlignItems(ui.Start).Children(func() {
+				ui.Column(c).Grow(1).Children(func() { quality() })
+				ui.Column(c).Grow(1).Children(func() { maxWidth() })
+			})
+			ui.Row(c).Gap(24).AlignItems(ui.Start).Children(func() {
+				ui.Column(c).Grow(1).Children(func() { format() })
+				ui.Column(c).Grow(1).Children(func() { outDir() })
+			})
 		})
-	}).Tooltip("留空则保存到原图所在目录；点「选择…」指定其他目录").Grow(1)
+	} else {
+		// 单列顺序与两列的阅读顺序一致。
+		ui.Column(c).Gap(10).Children(func() {
+			quality()
+			maxWidth()
+			format()
+			outDir()
+		})
+	}
 
 	// WebP 不显示质量滑块，补充说明其编码方式。
 	if f, ok := imgfmt.ByName(strings.ToLower(a.targetFormat)); ok && f.Name == "webp" {
@@ -115,19 +164,25 @@ func (a *App) settings(c *ui.Context, t *ui.Theme) {
 	}
 }
 
+// paramCell 渲染一个参数：标签一行，控件在下一行。
+func (a *App) paramCell(c *ui.Context, label string, control func()) {
+	ui.Column(c).Gap(6).Children(func() {
+		ui.Text(c, label)
+		control()
+	})
+}
+
 // actions 是底部操作栏：添加、清空、开始转换，以及进度与状态。
 func (a *App) actions(c *ui.Context, t *ui.Theme) {
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		if ui.PrimaryButton(c, "添加图片").Tooltip("支持 JPG、PNG、GIF、BMP、TIFF、WebP").Clicked() {
+		if ui.PrimaryButton(c, "添加图片").Clicked() {
 			a.AddFiles()
 		}
-		if ui.Button(c, "清空").Tooltip("移除全部图片").Disabled(a.Running()).Clicked() {
+		if ui.Button(c, "清空").Disabled(a.Running()).Clicked() {
 			a.Clear()
 		}
 		ui.Spacer(c)
-		if ui.PrimaryButton(c, "开始转换").
-			Tooltip(fmt.Sprintf("把列表中的 %d 张图片按当前设置转换", a.NumFiles())).
-			Disabled(a.Running()).Clicked() {
+		if ui.PrimaryButton(c, "开始转换").Disabled(a.Running()).Clicked() {
 			a.Start()
 		}
 	})
@@ -153,47 +208,37 @@ func (a *App) statusColor(t *ui.Theme) ui.Color {
 	return t.Success
 }
 
-// previewModal 是前后对比预览弹窗：分割视图 + 滑块 + 统计。
-func (a *App) previewModal(c *ui.Context) {
-	if !a.pv.open {
-		return
-	}
+// previewInline 是内嵌在上方面板的前后对比视图。
+func (a *App) previewInline(c *ui.Context) {
 	a.maybeSimulate()
-	ui.Modal(c, &a.pv.open, func() {
-		t := c.Theme()
-		ui.Column(c).Gap(10).Padding(16).Width(660).Background(t.Background).Radius(10).Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, filepath.Base(a.previewPath())).Bold().Grow(1).Ellipsis("…")
-				if ui.Button(c, "关闭").Clicked() {
-					a.pv.open = false
-				}
-			})
-			a.compareBox(c, t)
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "转换预览").TextColor(t.TextMuted)
-				ui.Slider(c, &a.pv.split, 0, 100).Grow(1).Tooltip("拖动分割线或图片调整对比位置")
-				ui.Text(c, "原图").TextColor(t.TextMuted)
-			})
-			switch {
-			case a.pv.busy:
-				ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-					ui.Spinner(c)
-					ui.Text(c, "正在生成模拟结果…").TextColor(t.TextMuted)
-				})
-			case a.pv.err != "":
-				ui.Text(c, a.pv.err).TextColor(t.Danger)
-			default:
-				ui.Text(c, a.pv.stats).TextColor(t.TextMuted)
+	t := c.Theme()
+	ui.Column(c).Fill().Gap(8).Children(func() {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Text(c, filepath.Base(a.previewPath())).Bold().Grow(1).Ellipsis("…")
+			if ui.Button(c, "关闭预览").Clicked() {
+				a.pv.open = false
 			}
-			ui.Text(c, "左半为当前设置的模拟输出，右半为原图；在图片上拖动或用滑块对比").TextColor(t.TextMuted)
 		})
+		a.compareBox(c, t)
+		switch {
+		case a.pv.busy:
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Spinner(c)
+				ui.Text(c, "正在生成模拟结果…").TextColor(t.TextMuted)
+			})
+		case a.pv.err != "":
+			ui.Text(c, a.pv.err).TextColor(t.Danger)
+		default:
+			ui.Text(c, a.pv.stats).TextColor(t.TextMuted)
+		}
+		ui.Text(c, "左半为当前设置的模拟输出，右半为原图；在图片上左右拖动对比，调整下方设置会实时重新生成").TextColor(t.TextMuted)
 	})
 }
 
 // compareBox 用自绘元素实现分割对比：左半画模拟输出，右半画原图，
-// 中间是可拖动的分割线与手柄。
+// 中间是可拖动的分割线与手柄。填满所在面板。
 func (a *App) compareBox(c *ui.Context, t *ui.Theme) {
-	box := ui.Box(c).FillWidth().Height(320).Clip().Background(t.Surface).Cursor(ui.CursorResizeColumn)
+	box := ui.Box(c).FillWidth().Grow(1).Clip().Background(t.Surface).Cursor(ui.CursorResizeColumn)
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		if a.pv.srcB == nil {
 			return
@@ -210,6 +255,14 @@ func (a *App) compareBox(c *ui.Context, t *ui.Theme) {
 		p.Line(splitX, r.Y, splitX, r.Y+r.H, 2, white)
 		const handle = 9
 		p.Fill(ui.Rect{X: splitX - handle, Y: r.Y + r.H/2 - handle, W: handle * 2, H: handle * 2}, white, handle)
+
+		// 角标：标出两侧内容。
+		pill := func(x, w float32, s string) {
+			p.Fill(ui.Rect{X: x, Y: r.Y + 8, W: w, H: 22}, t.Inverse, 6)
+			p.Text(x+10, r.Y+23, s, 12, t.InverseText)
+		}
+		pill(r.X+8, 76, "转换预览")
+		pill(r.X+r.W-8-52, 52, "原图")
 	})
 	// 按住拖动（或点击）调整分割位置；查询指针让元素持续接收移动帧。
 	if x, _, _ := box.PointerPosition(); box.Pressed() {

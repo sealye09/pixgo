@@ -36,7 +36,7 @@ func writeTestPNG(t *testing.T, path string, w, h int) {
 // 视图测试无需窗口：ui.NewTester 在内存中渲染帧并模拟点击。
 func TestViewInitial(t *testing.T) {
 	a := New()
-	tt := ui.NewTester(a.view, 720, 540)
+	tt := ui.NewTester(a.view, 980, 680)
 	for _, want := range []string{"PixGo", "添加图片", "开始转换", "目标格式", "就绪"} {
 		if !tt.HasText(want) {
 			t.Errorf("初始视图缺少文本 %q, texts %q", want, tt.Texts())
@@ -50,7 +50,7 @@ func TestViewInitial(t *testing.T) {
 
 func TestStartWithoutFiles(t *testing.T) {
 	a := New()
-	tt := ui.NewTester(a.view, 720, 540)
+	tt := ui.NewTester(a.view, 980, 680)
 	if err := tt.Click("开始转换"); err != nil {
 		t.Fatal(err)
 	}
@@ -62,7 +62,7 @@ func TestStartWithoutFiles(t *testing.T) {
 func TestViewWithFile(t *testing.T) {
 	a := New()
 	a.addPaths([]string{filepath.Join("C:", "pics", "photo.png")})
-	tt := ui.NewTester(a.view, 720, 540)
+	tt := ui.NewTester(a.view, 980, 680)
 	if !tt.HasText("photo.png") {
 		t.Errorf("列表应显示文件名, texts %q", tt.Texts())
 	}
@@ -75,7 +75,7 @@ func TestViewShowsOutcome(t *testing.T) {
 	a.apply(core.Outcome{Index: 0, Res: core.Result{
 		OutputPath: "x.jpg", SourceSize: 2 << 20, OutputSize: 512 << 10,
 	}})
-	tt := ui.NewTester(a.view, 720, 540)
+	tt := ui.NewTester(a.view, 980, 680)
 	if !tt.HasText("2.0 MB → 512 KB（-75%）") {
 		t.Errorf("应显示压缩统计, texts %q", tt.Texts())
 	}
@@ -101,7 +101,7 @@ func TestPreviewFlow(t *testing.T) {
 	a.dispatch = func(f func()) { jobs <- f }
 	a.addPaths([]string{src})
 
-	tt := ui.NewTester(a.view, 720, 540)
+	tt := ui.NewTester(a.view, 980, 680)
 	if err := tt.Click("预览"); err != nil {
 		t.Fatal(err)
 	}
