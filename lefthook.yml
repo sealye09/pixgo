@@ -1,0 +1,15 @@
+# lefthook：git hooks 管理（https://lefthook.dev）
+# 安装：lefthook install（克隆仓库后执行一次）
+pre-commit:
+  commands:
+    # 提交前格式化 Go 代码并重新暂存
+    fmt:
+      glob: "*.go"
+      run: mise exec -- golangci-lint fmt
+      stage_fixed: true
+    # 静态检查 + 测试（项目规模小，全量运行秒级完成）
+    lint:
+      glob: "*.go"
+      run: mise exec -- golangci-lint run
+    test:
+      run: mise exec -- go test ./...

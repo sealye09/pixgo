@@ -1,0 +1,17 @@
+# golangci-lint v2 配置：静态检查 + 格式化（golangci-lint fmt 生效）
+version: "2"
+
+run:
+  timeout: 5m
+
+linters:
+  # standard = errcheck, govet, ineffassign, staticcheck, unused
+  default: standard
+  enable:
+    - misspell
+    - unconvert
+    - unparam
+
+formatters:
+  enable:
+    - gofumpt
