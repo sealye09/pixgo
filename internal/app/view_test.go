@@ -587,6 +587,22 @@ func TestRemoveShowsToast(t *testing.T) {
 	}
 }
 
+// TestAddDroppedMatchesExtension 验证拖入文件按扩展名过滤，且大小写不敏感。
+func TestAddDroppedMatchesExtension(t *testing.T) {
+	dir := t.TempDir()
+	img := filepath.Join(dir, "a.PNG")
+	writeTestPNG(t, img, 2, 2)
+	txt := filepath.Join(dir, "b.txt")
+	if err := os.WriteFile(txt, []byte("not an image"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	a := New()
+	a.addDropped([]string{img, txt})
+	if len(a.rows) != 1 || a.rows[0].job.SourcePath != img {
+		t.Fatalf("rows = %+v, want only %s", a.rows, img)
+	}
+}
+
 // TestFinishToastSemantics 验证转换完成的提示按失败数选择语义。
 func TestFinishToastSemantics(t *testing.T) {
 	cases := []struct {

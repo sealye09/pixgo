@@ -383,7 +383,8 @@ func (a *App) addDropped(paths []string) {
 	}
 	var imgs []string
 	for _, p := range paths {
-		ext := strings.ToLower(filepath.Ext(p))
+		// decodableExts 返回不带点的扩展名，而 filepath.Ext 带点，去掉再比较。
+		ext := strings.TrimPrefix(strings.ToLower(filepath.Ext(p)), ".")
 		if allow[ext] {
 			imgs = append(imgs, p)
 		}

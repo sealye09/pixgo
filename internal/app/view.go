@@ -54,14 +54,18 @@ func (a *App) toastLayer(c *ui.Context, th theme.Theme) {
 		viewport.Top(theme.Space4).Justify(ui.Start).AlignItems(ui.Center).Gap(theme.Space2)
 		for _, ts := range toasts {
 			// shadcn 只有 destructive 角色；成功/警告用 MyGo 主题的原始颜色。
-			dot := th.Primary
+			tone := th.Primary
 			switch toastKind(ts.Type) {
 			case toastSuccess:
-				dot = raw.Success
+				tone = raw.Success
 			case toastWarning:
-				dot = raw.Warning
+				tone = raw.Warning
 			case toastError:
-				dot = th.Destructive
+				tone = th.Destructive
+			}
+			icon := toastIcons[toastKind(ts.Type)]
+			if icon == nil {
+				icon = toastIcons[toastInfo]
 			}
 			p := ui.ToastBase(c, ts)
 			box := p.Root.Row().AlignItems(ui.Center).Gap(theme.Space2).
@@ -71,12 +75,19 @@ func (a *App) toastLayer(c *ui.Context, th theme.Theme) {
 				TextColor(th.PopoverForeground).MaxWidthPercent(80).
 				Shadow(0, theme.Space1p5, theme.Space5, 0, theme.Black.Alpha(theme.Opacity20))
 			box.Children(func() {
-				ui.Box(c).Width(theme.Space2).Height(theme.Space2).
-					Radius(theme.RadiusFull).Background(dot)
+				ui.Icon(c, icon).Width(theme.Space4).Height(theme.Space4).TextColor(tone)
 				ui.Text(c, ts.Title)
 			})
 		}
 	})
+}
+
+// toasts 的语义图标（lucide 风格描边，currentColor 跟随主题色）。
+var toastIcons = map[toastKind]*ui.SVG{
+	toastInfo:    ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>`)),
+	toastSuccess: ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>`)),
+	toastWarning: ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.8 19a1.5 1.5 0 0 0 1.3 2.2h15.8a1.5 1.5 0 0 0 1.3-2.2L12 4Z"/><path d="M12 9v5M12 17.5h.01"/></svg>`)),
+	toastError:   ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>`)),
 }
 
 // workArea 是标题栏与设置之间的工作区：文件列表或内嵌预览，
