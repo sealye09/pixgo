@@ -29,11 +29,15 @@ mise run build  # 打包应用（输出到 build/）
 main.go              入口：窗口与生命周期
 internal/
   app/               应用状态与视图（MyGo ui.View），仅在主线程改状态
+    theme/           design tokens：token.go 为 Tailwind 默认刻度，theme.go 映射 shadcn/ui 语义色
+    ui/              共享界面组件：参数单元、小按钮、数字输入、响应式网格、画布角标
   core/              转换管线：解码 → 操作（缩放）→ 编码，任务模型与并发调度
   imgfmt/            图像格式注册表：可插拔 codec（编解码器）
 ```
 
-新增格式只需在 `internal/imgfmt` 新增一个文件并调用 `Register`，UI 与管线无需改动。
+视图与组件只从 `app/theme` 取设计值，不写裸数字；相同控件统一走 `app/ui`，
+改间距、字号或断点时只动设计 token。新增格式只需在 `internal/imgfmt`
+新增一个文件并调用 `Register`，UI 与管线无需改动。
 后续可扩展：WebP/AVIF 有损编码（cgo codec）、动图转换、EXIF 方向等。
 
 ## 工程化
