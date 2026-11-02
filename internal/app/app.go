@@ -12,12 +12,30 @@ import (
 	"strings"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/ui"
 )
 
-// row 是文件列表的一行：任务输入 + 界面展示状态。
+// settings 是单个文件的转换参数；列表中的每个文件各有一份。
+type settings struct {
+	targetFormat string  // 展示名（大写），如 "JPEG"
+	quality      float64 // 1-100
+	sizePreset   string  // 尺寸预设名，见 sizePresets
+	maxWidth     float64 // 输出最大宽（像素），0 表示不限制
+	maxHeight    float64 // 输出最大高（像素），0 表示不限制
+	outputDir    string
+	srcW, srcH   int // 该文件当前工作图的像素尺寸（宽高联动用），未知为 0
+}
+
+// defaultSettings 返回新文件的默认转换参数。
+func defaultSettings() settings {
+	return settings{targetFormat: "JPEG", quality: 85, sizePreset: "原始"}
+}
+
+// row 是文件列表的一行：任务输入 + 独立的转换参数 + 界面展示状态。
 // 仅在主线程（view / dispatch 回调）中读写。
 type row struct {
 	job    core.Job
+	set    settings
 	status string // 展示文本，空串表示待转换
 	failed bool
 }
@@ -29,14 +47,10 @@ type App struct {
 	dispatch func(func())
 
 	rows []row
+	sel  int          // 当前选中的文件行，-1 表示未选中
+	list ui.ListState // 文件列表的选中状态
 
-	targetFormat string  // 展示名（大写），如 "JPEG"
-	quality      float64 // 1-100
-	sizePreset   string  // 尺寸预设名，见 sizePresets
-	maxWidth     float64 // 输出最大宽（像素），0 表示不限制
-	maxHeight    float64 // 输出最大高（像素），0 表示不限制
-	srcW, srcH   int     // 单张源图的像素尺寸（宽高联动换算用），未知为 0
-	outputDir    string
+	defaults settings // 没有选中文件时设置区显示的值
 
 	running bool
 	done    int // 已完成的任务数
@@ -47,17 +61,13 @@ type App struct {
 	pv     preview // 对比预览面板状态
 	simGen int     // 预览模拟的代数，用于丢弃过期结果
 	toasts []string
-
-	listHeight float32 // 文件列表区高度（分割条位置）；0 表示默认撑满可用高度
 }
 
-// New 创建应用状态，目标格式默认 JPEG、质量 85。
+// New 创建应用状态；新文件的转换参数由 defaultSettings 提供。
 func New() *App {
 	a := &App{
-		targetFormat: "JPEG",
-		quality:      85,
-		sizePreset:   "原始",
-		// listHeight 留 0：首帧按可用高度撑满，用户可拖分割条调整。
+		sel:      -1,
+		defaults: defaultSettings(),
 	}
 	a.dispatch = func(f func()) {
 		if a.win != nil {
@@ -67,7 +77,39 @@ func New() *App {
 		// 无窗口环境（测试）：直接执行。
 		f()
 	}
+	// 列表按文件路径记住选中项，增删其它行时不会错位。
+	a.list.Selected = &a.sel
+	a.list.Key = func(i int) any { return a.rows[i].job.SourcePath }
 	return a
+}
+
+// current 返回当前选中的文件；没有选中时返回 nil。
+func (a *App) current() *row {
+	if a.sel >= 0 && a.sel < len(a.rows) {
+		return &a.rows[a.sel]
+	}
+	return nil
+}
+
+// editSettings 返回设置区正在编辑的参数；没有选中文件时用默认值并禁用。
+func (a *App) editSettings() (*settings, bool) {
+	if r := a.current(); r != nil {
+		return &r.set, true
+	}
+	return &a.defaults, false
+}
+
+// onSelectionChanged 在用户点选文件后同步预览：预览打开时切到新文件，
+// 并保持当前的对比/裁剪标签页。
+func (a *App) onSelectionChanged() {
+	if a.sel < 0 || a.sel >= len(a.rows) {
+		return
+	}
+	if a.pv.open {
+		tab := a.pv.tab
+		a.OpenPreview(a.sel)
+		a.pv.tab = tab
+	}
 }
 
 // SetWindow 绑定窗口句柄，对话框与状态更新都通过它。
@@ -98,11 +140,16 @@ func (a *App) AddFiles() {
 	}()
 }
 
-// PickOutputDir 打开目录选择对话框设置输出目录。
+// PickOutputDir 打开目录选择对话框，设置当前选中文件的输出目录。
 func (a *App) PickOutputDir() {
 	if a.running {
 		return
 	}
+	r := a.current()
+	if r == nil {
+		return
+	}
+	path := r.job.SourcePath
 	go func() {
 		paths, err := mygo.Dialog.Open(mygo.OpenDialogOptions{
 			Parent:    a.win,
@@ -112,7 +159,11 @@ func (a *App) PickOutputDir() {
 		if err != nil || len(paths) == 0 {
 			return
 		}
-		a.dispatch(func() { a.outputDir = paths[0] })
+		a.dispatch(func() {
+			if cur := a.current(); cur != nil && cur.job.SourcePath == path {
+				cur.set.outputDir = paths[0]
+			}
+		})
 	}()
 }
 
@@ -126,12 +177,12 @@ func (a *App) Clear() {
 	}
 	a.rows = nil
 	a.pv = preview{}
-	a.srcW, a.srcH = 0, 0
+	a.sel = -1
 	a.resetStats()
 	a.toast("已清空列表")
 }
 
-// Remove 删除指定行。
+// Remove 删除指定行，并维护选中项与预览下标。
 func (a *App) Remove(i int) {
 	if a.running || i < 0 || i >= len(a.rows) {
 		return
@@ -142,7 +193,15 @@ func (a *App) Remove(i int) {
 	} else if a.pv.idx > i {
 		a.pv.idx-- // 保持指向同一张图
 	}
-	a.refreshDims()
+	switch {
+	case a.sel == i:
+		a.sel = -1 // 移除的是选中行，改选相邻行
+		if len(a.rows) > 0 {
+			a.sel = min(i, len(a.rows)-1)
+		}
+	case a.sel > i:
+		a.sel--
+	}
 }
 
 // Start 以当前设置对所有文件发起转换，异步执行并汇报进度。
@@ -154,17 +213,17 @@ func (a *App) Start() {
 		a.message = "请先添加图片"
 		return
 	}
-	target := strings.ToLower(a.targetFormat)
 	jobs := make([]core.Job, len(a.rows))
 	for i := range a.rows {
+		st := &a.rows[i].set
 		jobs[i] = core.Job{
 			SourcePath:   a.rows[i].job.SourcePath,
-			TargetFormat: target,
-			Quality:      int(a.quality),
-			MaxWidth:     int(a.maxWidth),
-			MaxHeight:    int(a.maxHeight),
+			TargetFormat: strings.ToLower(st.targetFormat),
+			Quality:      int(st.quality),
+			MaxWidth:     int(st.maxWidth),
+			MaxHeight:    int(st.maxHeight),
 			Crop:         a.rows[i].job.Crop,
-			OutputDir:    strings.TrimSpace(a.outputDir),
+			OutputDir:    strings.TrimSpace(st.outputDir),
 		}
 		a.rows[i].status = ""
 		a.rows[i].failed = false
@@ -183,11 +242,17 @@ func (a *App) Start() {
 // --- 以下方法仅在主线程调用 ---
 
 // addPaths 把文件加入列表（去重），返回新添加的数量。
+// 新文件沿用当前选中文件的转换参数，然后各自独立修改。
 func (a *App) addPaths(paths []string) int {
 	seen := make(map[string]bool, len(a.rows))
 	for _, p := range a.rows {
 		seen[p.job.SourcePath] = true
 	}
+	base := a.defaults
+	if r := a.current(); r != nil {
+		base = r.set
+	}
+	first := len(a.rows)
 	added := 0
 	for _, p := range paths {
 		p = filepath.Clean(p)
@@ -195,22 +260,25 @@ func (a *App) addPaths(paths []string) int {
 			continue
 		}
 		seen[p] = true
-		a.rows = append(a.rows, row{job: core.Job{SourcePath: p}})
+		st := base
+		st.srcW, st.srcH = 0, 0 // 尺寸按各自的文件读取
+		a.rows = append(a.rows, row{job: core.Job{SourcePath: p}, set: st})
 		added++
 	}
 	if added > 0 {
-		a.refreshDims()
+		if a.sel < 0 {
+			a.sel = first // 没有选中项时选中第一个新文件
+		}
+		for i := first; i < len(a.rows); i++ {
+			a.loadDims(a.rows[i].job.SourcePath)
+		}
 	}
 	return added
 }
 
-// refreshDims 在恰好一张图时后台读取源图像素尺寸，供宽高联动换算。
-func (a *App) refreshDims() {
-	if a.NumFiles() != 1 {
-		a.srcW, a.srcH = 0, 0
-		return
-	}
-	path := a.rows[0].job.SourcePath
+// loadDims 后台读取源图像素尺寸，供该文件的宽高联动与「原始」显示。
+// 结果按路径匹配回填，行被删除或移动时不会错位。
+func (a *App) loadDims(path string) {
 	go func() {
 		f, err := os.Open(path)
 		if err != nil {
@@ -222,8 +290,11 @@ func (a *App) refreshDims() {
 			return
 		}
 		a.dispatch(func() {
-			if a.NumFiles() == 1 && a.rows[0].job.SourcePath == path {
-				a.srcW, a.srcH = cfg.Width, cfg.Height
+			for i := range a.rows {
+				r := &a.rows[i]
+				if r.job.SourcePath == path && r.job.Crop == nil {
+					r.set.srcW, r.set.srcH = cfg.Width, cfg.Height
+				}
 			}
 		})
 	}()
@@ -240,9 +311,9 @@ func (a *App) apply(o core.Outcome) {
 		a.failed++
 	} else {
 		r.failed = false
-		r.status = fmt.Sprintf("%s → %s（-%d%%）",
+		r.status = fmt.Sprintf("%s → %s（%s）",
 			humanSize(o.Res.SourceSize), humanSize(o.Res.OutputSize),
-			savedPercent(o.Res.SourceSize, o.Res.OutputSize))
+			savedPercentText(o.Res.SourceSize, o.Res.OutputSize))
 	}
 	a.done++
 }
@@ -317,35 +388,70 @@ func SizePresetNames() []string {
 	return names
 }
 
+// previewSettings 返回正在预览的文件的参数；没有有效预览时返回默认值。
+func (a *App) previewSettings() *settings {
+	if a.pv.idx >= 0 && a.pv.idx < len(a.rows) {
+		return &a.rows[a.pv.idx].set
+	}
+	return &a.defaults
+}
+
+// workingSize 返回参数 st 对应文件的工作图尺寸：它正在预览时用预览图
+// （可能已裁剪）的尺寸，否则用该文件记录的源图尺寸。
+func (a *App) workingSize(st *settings) (int, int) {
+	if a.pv.open && a.pv.srcImg != nil && a.sel >= 0 && a.sel < len(a.rows) &&
+		a.sel == a.pv.idx && st == &a.rows[a.sel].set {
+		b := a.pv.srcImg.Bounds()
+		return b.Dx(), b.Dy()
+	}
+	return st.srcW, st.srcH
+}
+
+// sizeDisplay 返回「调整大小」输入框应显示的宽高。
+// 「原始」读取源图像素尺寸，而不是内部的 0（0 表示不缩放）。
+func (a *App) sizeDisplay(st *settings) (float64, float64) {
+	if st.sizePreset == "原始" {
+		w, h := a.workingSize(st)
+		return float64(w), float64(h)
+	}
+	return st.maxWidth, st.maxHeight
+}
+
 // applySizePreset 在用户切换尺寸预设后更新输出宽高；
-// 「自定义」保留输入框中的当前值。高度按源图长宽比联动。
-func (a *App) applySizePreset() {
+// 「自定义」以源图尺寸为起点，高度按源图长宽比联动。
+func (a *App) applySizePreset(st *settings) {
+	if st.sizePreset == "自定义" {
+		if sw, sh := a.workingSize(st); sw > 0 && sh > 0 {
+			st.maxWidth, st.maxHeight = float64(sw), float64(sh)
+		}
+		return
+	}
 	for _, p := range sizePresets {
-		if p.label == a.sizePreset && p.width >= 0 {
-			a.maxWidth = float64(p.width)
-			a.maxHeight = a.heightFor(a.maxWidth)
+		if p.label == st.sizePreset && p.width >= 0 {
+			st.maxWidth = float64(p.width)
+			st.maxHeight = a.heightFor(st, st.maxWidth)
+			return
 		}
 	}
 }
 
 // heightFor 按源图长宽比由宽度换算等比高度；尺寸未知或宽度为 0 时返回 0。
-func (a *App) heightFor(w float64) float64 {
-	if a.srcW > 0 && a.srcH > 0 && w > 0 {
-		return float64(int(w*float64(a.srcH)/float64(a.srcW) + 0.5))
+func (a *App) heightFor(st *settings, w float64) float64 {
+	sw, sh := a.workingSize(st)
+	if sw > 0 && sh > 0 && w > 0 {
+		return float64(int(w*float64(sh)/float64(sw) + 0.5))
 	}
 	return 0
 }
 
 // widthFor 按源图长宽比由高度换算等比宽度；尺寸未知或高度为 0 时返回 0。
-func (a *App) widthFor(h float64) float64 {
-	if a.srcW > 0 && a.srcH > 0 && h > 0 {
-		return float64(int(h*float64(a.srcW)/float64(a.srcH) + 0.5))
+func (a *App) widthFor(st *settings, h float64) float64 {
+	sw, sh := a.workingSize(st)
+	if sw > 0 && sh > 0 && h > 0 {
+		return float64(int(h*float64(sw)/float64(sh) + 0.5))
 	}
 	return 0
 }
-
-// SizeEnabled 表示调整大小是否可用：仅单张图片时支持。
-func (a *App) SizeEnabled() bool { return a.NumFiles() == 1 }
 
 // FormatNames 返回可编码格式的展示名（大写）。
 func FormatNames() []string {
@@ -356,9 +462,9 @@ func FormatNames() []string {
 	return names
 }
 
-// QualityVisible 表示当前目标格式是否支持质量参数。
-func (a *App) QualityVisible() bool {
-	f, ok := imgfmt.ByName(strings.ToLower(a.targetFormat))
+// QualityVisible 表示目标格式 format 是否支持质量参数。
+func (a *App) QualityVisible(format string) bool {
+	f, ok := imgfmt.ByName(strings.ToLower(format))
 	return ok && f.QualitySupported
 }
 
@@ -410,4 +516,31 @@ func (a *App) RowName(i int) string {
 		return ""
 	}
 	return filepath.Base(a.rows[i].job.SourcePath)
+}
+
+// RowSummary 返回第 i 行的参数摘要：目标格式、质量、输出尺寸与裁剪状态。
+func (a *App) RowSummary(i int) string {
+	if i < 0 || i >= len(a.rows) {
+		return ""
+	}
+	r := &a.rows[i]
+	st := &r.set
+	parts := []string{st.targetFormat}
+	if a.QualityVisible(st.targetFormat) {
+		parts = append(parts, fmt.Sprintf("质量 %d", int(st.quality)))
+	}
+	switch {
+	case st.sizePreset == "原始":
+		if st.srcW > 0 && st.srcH > 0 {
+			parts = append(parts, fmt.Sprintf("原图 %d×%d", st.srcW, st.srcH))
+		} else {
+			parts = append(parts, "原始尺寸")
+		}
+	case st.maxWidth > 0 && st.maxHeight > 0:
+		parts = append(parts, fmt.Sprintf("%d×%d", int(st.maxWidth), int(st.maxHeight)))
+	}
+	if r.job.Crop != nil {
+		parts = append(parts, "已裁剪")
+	}
+	return strings.Join(parts, " · ")
 }

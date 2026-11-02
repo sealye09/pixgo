@@ -15,7 +15,8 @@ import (
 // View 返回可供窗口使用的界面内容。
 func (a *App) View() *ui.Content { return ui.View(a.view) }
 
-// view 构建窗口的每一帧：文件列表、转换设置与底部操作栏。
+// view 构建窗口的每一帧：标题栏、工作区、转换设置与底部操作栏。
+// 整体是一列：标题与操作栏按内容高度，工作区用 Grow 占满剩余高度。
 func (a *App) view(c *ui.Context) {
 	t := c.Theme()
 
@@ -24,62 +25,29 @@ func (a *App) view(c *ui.Context) {
 		c.Toast(msg)
 	}
 
-	root := ui.Column(c).Fill().Padding(16)
+	root := ui.Column(c).Fill().Padding(16).Gap(12)
 	// 支持把图片文件拖进窗口。
 	if files := root.DroppedFiles(); len(files) > 0 {
 		a.addDropped(files)
 	}
 	root.Children(func() {
 		a.header(c, t)
-		// 标题栏下方与操作栏上方的空白，与分割线两侧的 12px 间隔一致。
-		ui.Box(c).Height(12)
-		a.workSplit(c, t)
-		ui.Box(c).Height(12)
+		a.workArea(c, t)
+		a.settings(c, t)
 		a.actions(c, t)
 	})
 }
 
-// workSplit 用可拖动的分割条划分预览/文件列表（上）与转换设置（下）。
-// 预览打开时上方面板切换为对比视图，下方的设置仍可交互，
-// 拖动质量滑块即实时重新生成模拟结果。
-func (a *App) workSplit(c *ui.Context, t *ui.Theme) {
-	// 限制分割位置：上区（列表/预览/裁剪）有最小高度，且给下方
-	// 设置区与操作栏留出空间，拖动分割条不会把底部按钮推出窗口。
-	if _, wh := c.Size(); wh > 0 {
-		const (
-			minTop   = 180 // 预览/裁剪区最小高度
-			reserved = 264 // 标题栏、空白、设置区与操作栏的预留高度
-		)
-		// 进度条显示时，它自身一行加上与按钮行间的空白也是固定高度，
-		// 一并预留，否则转换开始时底部按钮会被推出窗口。
-		top := reserved
-		if a.Running() || a.total > 0 {
-			top += 36
-		}
-		maxTop := max(wh-float32(top), minTop)
-		if a.listHeight <= 0 {
-			a.listHeight = maxTop // 未拖动过时默认撑满可用高度
-		}
-		a.listHeight = min(max(a.listHeight, minTop), maxTop)
-	}
-	ui.SplitVertical(c, &a.listHeight, func() {
+// workArea 是标题栏与设置之间的工作区：文件列表或内嵌预览，
+// 占满剩余高度；间距由外层列的 Gap 提供。
+func (a *App) workArea(c *ui.Context, t *ui.Theme) {
+	ui.Column(c).Grow(1).Children(func() {
 		if a.pv.open {
 			a.previewInline(c)
 		} else {
 			a.fileArea(c, t)
 		}
-		// 分割线上方的间隔，与下方的 12px 对称，构成整条线的 y 轴 margin。
-		ui.Box(c).Height(12)
-	}, func() {
-		// 分割线下方的间隔；设置区在窗口过矮时可滚动。
-		// 注意内层列不能 Fill：列高须随内容增长，滚动容器才能感知溢出。
-		ui.Box(c).Height(12)
-		ui.Scroll(c).Grow(1).Children(func() {
-			ui.Column(c).Gap(8).Children(func() {
-				a.settings(c, t)
-			})
-		})
-	}).Fill()
+	})
 }
 
 // header 是标题栏：应用名、副标题与文件数徽标。
@@ -87,9 +55,8 @@ func (a *App) header(c *ui.Context, t *ui.Theme) {
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "PixGo").FontSize(20).Bold()
 		ui.Text(c, "图片压缩与格式转换").TextColor(t.TextMuted)
-		ui.Spacer(c)
 		if n := a.NumFiles(); n > 0 {
-			ui.Badge(c, fmt.Sprintf("%d 张", n))
+			ui.Badge(c, fmt.Sprintf("%d 张", n)).MarginStart(ui.Auto)
 		}
 	})
 }
@@ -103,84 +70,113 @@ func (a *App) fileArea(c *ui.Context, t *ui.Theme) {
 		})
 		return
 	}
-	ui.List(
+	list := ui.List(
 		c,
-		nil, a.NumFiles(),
+		&a.list, a.NumFiles(),
 		func(i int) { a.fileRow(c, i) }).Grow(1).Gap(8)
+	if list.Changed() {
+		a.onSelectionChanged() // 选中别的文件时，预览跟着切换
+	}
 }
 
-// fileRow 渲染文件列表的一行：文件名、转换状态与操作按钮。
+// fileRow 渲染文件列表的一行：文件名与参数摘要占左侧两行，
+// 转换状态贴在文件名右侧，操作按钮成组放在行尾。
 func (a *App) fileRow(c *ui.Context, i int) {
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, a.RowName(i)).Grow(1).Ellipsis("…")
-		if s := a.RowStatus(i); s != "" {
-			ui.Text(c, s).TextColor(c.Theme().TextMuted)
-		}
+	t := c.Theme()
+	selected := a.sel == i
+	// 选中行铺一层低透明度的强调色（混到窗口底色上），避免整行实心蓝
+	// 过于抢眼；文字仍用常规颜色。
+	bg := ui.Transparent
+	if selected {
+		bg = t.Accent.Alpha(0.15).Over(t.Background)
+	}
+	statusColor := t.TextMuted
+	if a.RowFailed(i) {
+		statusColor = t.Danger
+	}
+
+	ui.Row(c).Gap(12).AlignItems(ui.Center).PaddingX(10).PaddingY(6).
+		Radius(t.Radius).Background(bg).Children(func() {
+		ui.Column(c).Grow(1).Gap(2).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, a.RowName(i)).Bold().Grow(1).Ellipsis("…").TextColor(t.Text)
+				if s := a.RowStatus(i); s != "" {
+					ui.Text(c, s).FontSize(11).TextColor(statusColor)
+				}
+			})
+			ui.Text(c, a.RowSummary(i)).FontSize(11).TextColor(t.TextMuted)
+		})
 		if a.Running() {
 			return // 转换中不提供行内操作
 		}
-		if ui.Button(c, "预览").FontSize(12).PaddingY(6).PaddingX(8).Clicked() {
-			a.OpenPreview(i)
-		}
-		if ui.Button(c, "裁剪").FontSize(12).PaddingY(6).PaddingX(8).Clicked() {
-			a.OpenCrop(i)
-		}
-		if ui.Button(c, "✕").FontSize(12).PaddingY(6).PaddingX(8).Clicked() {
-			a.Remove(i)
-		}
+		ui.Row(c).Gap(6).AlignItems(ui.Center).Children(func() {
+			if ui.Button(c, "预览").FontSize(12).PaddingY(5).PaddingX(9).Clicked() {
+				a.OpenPreview(i)
+			}
+			if ui.Button(c, "裁剪").FontSize(12).PaddingY(5).PaddingX(9).Clicked() {
+				a.OpenCrop(i)
+			}
+			if ui.Button(c, "✕").FontSize(12).PaddingY(5).PaddingX(9).Clicked() {
+				a.Remove(i)
+			}
+		})
 	})
 }
 
-// settings 是转换设置区：窗口较宽时双列排布，较窄时单列堆叠（响应式）。
+// settings 是转换设置区：编辑当前选中文件的参数。
+// 参数按阅读顺序排列，列数随窗口宽度切换（一项/两项/四项一行），
+// 具体换行由 Flex 按每项的 basis 自动完成。
 func (a *App) settings(c *ui.Context, t *ui.Theme) {
-	wide := false
-	if w, _ := c.Size(); w >= 940 {
-		wide = true
+	st, enabled := a.editSettings()
+	// 尺寸输入框的文本缓存按文件区分，切换选中项时不会闪出上一个文件的值。
+	fileKey := ""
+	if r := a.current(); r != nil {
+		fileKey = r.job.SourcePath
 	}
 
-	// 四个参数（cell），宽窄布局共用。
 	format := func() {
 		a.paramCell(c, "目标格式", func() {
-			ui.Select(c, &a.targetFormat, FormatNames())
+			ui.Select(c, &st.targetFormat, FormatNames())
 		})
 	}
 	quality := func() {
-		if !a.QualityVisible() {
-			return
-		}
 		a.paramCell(c, "质量", func() {
 			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
 				// 滑块随窗口拉伸，保持足够长的调节行程。
-				ui.StepSlider(c, &a.quality, 10, 100, 5).Grow(1)
-				ui.Textf(c, "%d", int(a.quality)).Width(28).TextAlign(ui.Center)
+				ui.StepSlider(c, &st.quality, 10, 100, 5).Grow(1)
+				ui.Textf(c, "%d", int(st.quality)).Width(28).TextAlign(ui.Center)
 			})
 		})
 	}
 	maxSize := func() {
-		single := a.SizeEnabled()
 		a.paramCell(c, "调整大小", func() {
+			// 原始预设显示源图像素宽高且只读；编辑输入框即转为自定义。
+			w, h := a.sizeDisplay(st)
+			readOnly := st.sizePreset == "原始"
 			row := ui.Row(c).Gap(10).AlignItems(ui.Center)
 			row.Children(func() {
-				if ui.Select(c, &a.sizePreset, SizePresetNames()).Changed() {
-					a.applySizePreset()
+				if ui.Select(c, &st.sizePreset, SizePresetNames()).Changed() {
+					a.applySizePreset(st)
 				}
 				ui.Text(c, "宽").TextColor(t.TextMuted)
-				if numberInput(c, row, "宽", &a.maxWidth, 0, 10000) {
-					a.sizePreset = "自定义"
-					a.maxHeight = a.heightFor(a.maxWidth)
+				if numberInput(c, row, sizeInputKey{"宽", fileKey}, &w, 0, 10000, readOnly) {
+					st.sizePreset = "自定义"
+					st.maxWidth = w
+					st.maxHeight = a.heightFor(st, st.maxWidth)
 				}
 				ui.Text(c, "高").TextColor(t.TextMuted)
-				if numberInput(c, row, "高", &a.maxHeight, 0, 10000) {
-					a.sizePreset = "自定义"
-					a.maxWidth = a.widthFor(a.maxHeight)
+				if numberInput(c, row, sizeInputKey{"高", fileKey}, &h, 0, 10000, readOnly) {
+					st.sizePreset = "自定义"
+					st.maxHeight = h
+					st.maxWidth = a.widthFor(st, st.maxHeight)
 				}
-			}).Disabled(!single)
+			})
 		})
 	}
 	outDir := func() {
 		a.paramCell(c, "输出目录", func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.TextInput(c, &a.outputDir).Placeholder("默认保存到原图所在目录").Grow(1)
+				ui.TextInput(c, &st.outputDir).Placeholder("默认保存到原图所在目录").Grow(1)
 				if ui.Button(c, "选择").Clicked() {
 					a.PickOutputDir()
 				}
@@ -188,32 +184,33 @@ func (a *App) settings(c *ui.Context, t *ui.Theme) {
 		})
 	}
 
-	if wide {
-		// 宽窗口：质量与调整大小左右排列，目标格式与输出目录一行。
-		ui.Column(c).Gap(12).Children(func() {
-			ui.Row(c).Gap(24).AlignItems(ui.Start).Children(func() {
-				ui.Column(c).Grow(1).Children(func() { quality() })
-				ui.Column(c).Grow(1).Children(func() { maxSize() })
-			})
-			ui.Row(c).Gap(24).AlignItems(ui.Start).Children(func() {
-				ui.Column(c).Grow(1).Children(func() { format() })
-				ui.Column(c).Grow(1).Children(func() { outDir() })
-			})
-		})
-	} else {
-		// 单列顺序与两列的阅读顺序一致。
-		ui.Column(c).Gap(12).Children(func() {
-			quality()
-			maxSize()
-			format()
-			outDir()
-		})
+	// 响应式列数：窄窗口一项一行，常规宽度两项一行，足够宽时四项一行。
+	basis := float32(48)
+	if w, _ := c.Size(); w < 800 {
+		basis = 100
+	} else if w >= 1500 {
+		basis = 23
 	}
 
-	// WebP 不显示质量滑块，补充说明其编码方式。
-	if f, ok := imgfmt.ByName(strings.ToLower(a.targetFormat)); ok && f.Name == "webp" {
-		ui.Text(c, "WebP 输出为无损编码，体积通常远小于 PNG").TextColor(t.TextMuted)
-	}
+	ui.Column(c).Gap(12).Disabled(!enabled).Children(func() {
+		// 目标格式、输出目录、调整大小、质量依次排列，由 Flex 换行。
+		ui.Row(c).Gap(24).Wrap().AlignItems(ui.Start).Children(func() {
+			cell := func(build func()) {
+				ui.Column(c).Grow(1).BasisPercent(basis).Children(build)
+			}
+			cell(format)
+			cell(outDir)
+			cell(maxSize)
+			if a.QualityVisible(st.targetFormat) {
+				cell(quality)
+			}
+		})
+
+		// WebP 不显示质量滑块，补充说明其编码方式。
+		if f, ok := imgfmt.ByName(strings.ToLower(st.targetFormat)); ok && f.Name == "webp" {
+			ui.Text(c, "WebP 输出为无损编码，体积通常远小于 PNG").TextColor(t.TextMuted)
+		}
+	})
 }
 
 // paramCell 渲染一个参数：标签一行，控件在下一行。
@@ -224,12 +221,18 @@ func (a *App) paramCell(c *ui.Context, label string, control func()) {
 	})
 }
 
+// sizeInputKey 区分不同文件、不同字段的尺寸输入框文本缓存。
+type sizeInputKey struct {
+	field string
+	file  string
+}
+
 // numberInput 是没有步进按钮的数字输入框：编辑的文本为范围内数字时
 // 立即写回 *v 并报告变化（与 NumberInput 一致），失焦后显示当前值。
 // 文本状态以 key 挂在 host 元素上，随元素创建与销毁。
-func numberInput(c *ui.Context, host ui.Element, key any, v *float64, lo, hi float64) bool {
+func numberInput(c *ui.Context, host ui.Element, key any, v *float64, lo, hi float64, disabled bool) bool {
 	text := ui.Local(host, key, func() string { return strconv.FormatFloat(*v, 'f', -1, 64) })
-	in := ui.TextInput(c, text).Width(84)
+	in := ui.TextInput(c, text).Width(84).Disabled(disabled)
 	if in.Changed() {
 		if x, err := strconv.ParseFloat(strings.TrimSpace(*text), 64); err == nil && x >= lo && x <= hi {
 			*v = x
@@ -243,34 +246,33 @@ func numberInput(c *ui.Context, host ui.Element, key any, v *float64, lo, hi flo
 	return false
 }
 
-// actions 是底部操作栏：进度条在按钮行上方（上下留白），之后是
-// 添加、清空、状态文本、开始转换。
+// actions 是底部操作栏：进度条在按钮行上方，之后是添加、清空、
+// 状态文本、开始转换。
 func (a *App) actions(c *ui.Context, t *ui.Theme) {
-	// 进度条在按钮行上方；转换开始后一直保留，完成时停在 100%，
-	// 清空列表后随统计归零而隐藏。
-	if a.Running() || a.total > 0 {
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-			ui.Progress(c, a.Progress()).Grow(1)
-			ui.Textf(c, "%d%%", int(math.Round(a.Progress()*100))).TextColor(t.TextMuted)
+	ui.Column(c).Gap(12).Children(func() {
+		// 进度条在按钮行上方；转换开始后一直保留，完成时停在 100%，
+		// 清空列表后随统计归零而隐藏。
+		if a.Running() || a.total > 0 {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				ui.Progress(c, a.Progress()).Grow(1)
+				ui.Textf(c, "%d%%", int(math.Round(a.Progress()*100))).TextColor(t.TextMuted)
+			})
+		}
+		ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
+			if ui.PrimaryButton(c, "添加图片").Clicked() {
+				a.AddFiles()
+			}
+			if ui.Button(c, "清空").Disabled(a.Running()).Clicked() {
+				a.Clear()
+			}
+			ui.Text(c, a.StatusText()).TextColor(a.statusColor(t))
+			if a.Running() {
+				ui.Spinner(c)
+			}
+			if ui.PrimaryButton(c, "开始转换").MarginStart(ui.Auto).Disabled(a.Running()).Clicked() {
+				a.Start()
+			}
 		})
-		// 进度条与按钮行之间的空白，与上方间隔对称。
-		ui.Box(c).Height(12)
-	}
-	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
-		if ui.PrimaryButton(c, "添加图片").Clicked() {
-			a.AddFiles()
-		}
-		if ui.Button(c, "清空").Disabled(a.Running()).Clicked() {
-			a.Clear()
-		}
-		ui.Text(c, a.StatusText()).TextColor(a.statusColor(t))
-		if a.Running() {
-			ui.Spinner(c)
-		}
-		ui.Spacer(c)
-		if ui.PrimaryButton(c, "开始转换").Disabled(a.Running()).Clicked() {
-			a.Start()
-		}
 	})
 }
 
@@ -289,7 +291,7 @@ func (a *App) statusColor(t *ui.Theme) ui.Color {
 func (a *App) previewInline(c *ui.Context) {
 	a.maybeSimulate()
 	t := c.Theme()
-	ui.Column(c).Fill().Gap(8).Children(func() {
+	ui.Column(c).FillWidth().Grow(1).Gap(8).Children(func() {
 		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, filepath.Base(a.previewPath())).Bold().Grow(1).Ellipsis("…")
 			ui.Segmented(c, &a.pv.tab, "对比", "裁剪")
@@ -305,37 +307,40 @@ func (a *App) previewInline(c *ui.Context) {
 	})
 }
 
+// previewFooter 是预览页底部信息栏的固定高度。对比页与裁剪页共用，
+// 切换标签时画布高度不变，画面不会跳动。
+const previewFooter = 32
+
 // comparePage 是对比页：分割对比 + 统计与操作提示。
 func (a *App) comparePage(c *ui.Context, t *ui.Theme) {
 	a.compareBox(c, t)
-	switch {
-	case a.pv.busy:
-		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Height(previewFooter).Gap(8).AlignItems(ui.Center).Children(func() {
+		switch {
+		case a.pv.busy:
 			ui.Spinner(c)
 			ui.Text(c, "正在生成模拟结果…").TextColor(t.TextMuted)
-		})
-	case a.pv.err != "":
-		ui.Text(c, a.pv.err).TextColor(t.Danger)
-	default:
-		ui.Text(c, a.pv.stats).TextColor(t.TextMuted)
-	}
+		case a.pv.err != "":
+			ui.Text(c, a.pv.err).TextColor(t.Danger)
+		default:
+			ui.Text(c, a.pv.stats).TextColor(t.TextMuted)
+		}
+	})
 }
 
 // cropPage 是裁剪页：画布在上，选区信息与操作按钮在下方（与对比页一致）。
 func (a *App) cropPage(c *ui.Context, t *ui.Theme) {
 	a.ensureCropBox()
 	a.cropBox(c, t)
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Height(previewFooter).Gap(8).AlignItems(ui.Center).Children(func() {
 		if sel := a.pv.cropRect; !sel.Empty() {
 			ui.Textf(c, "选区 %d×%d，输出即该尺寸", sel.Dx(), sel.Dy()).TextColor(t.TextMuted)
 		} else {
 			ui.Text(c, "正在等待图片加载…").TextColor(t.TextMuted)
 		}
-		ui.Spacer(c)
-		if ui.Button(c, "重置").Clicked() {
+		if ui.Button(c, "重置").FontSize(12).PaddingY(6).PaddingX(8).MarginStart(ui.Auto).Clicked() {
 			a.ResetCrop()
 		}
-		if ui.PrimaryButton(c, "应用裁剪").Disabled(!a.HasCropSelection()).Clicked() {
+		if ui.PrimaryButton(c, "应用裁剪").FontSize(12).PaddingY(6).PaddingX(8).Disabled(!a.HasCropSelection()).Clicked() {
 			a.ApplyCrop()
 		}
 	})
@@ -459,11 +464,13 @@ func (a *App) drawCrop(p *ui.Painter, r ui.Rect) {
 	vm := cropViewMap{dr: dr, b: b}
 	sr := vm.selRect(sel)
 
+	// 只在图像范围内压暗选区外的部分；图像四周的留白保持画布底色，
+	// 与对比页一致。
 	dim := ui.RGBA(0, 0, 0, 0.55)
-	p.Fill(ui.Rect{X: r.X, Y: r.Y, W: r.W, H: sr.Y - r.Y}, dim, 0)                          // 上
-	p.Fill(ui.Rect{X: r.X, Y: sr.Y + sr.H, W: r.W, H: r.Y + r.H - (sr.Y + sr.H)}, dim, 0)   // 下
-	p.Fill(ui.Rect{X: r.X, Y: sr.Y, W: sr.X - r.X, H: sr.H}, dim, 0)                        // 左
-	p.Fill(ui.Rect{X: sr.X + sr.W, Y: sr.Y, W: r.X + r.W - (sr.X + sr.W), H: sr.H}, dim, 0) // 右
+	p.Fill(ui.Rect{X: dr.X, Y: dr.Y, W: dr.W, H: sr.Y - dr.Y}, dim, 0)                        // 上
+	p.Fill(ui.Rect{X: dr.X, Y: sr.Y + sr.H, W: dr.W, H: dr.Y + dr.H - (sr.Y + sr.H)}, dim, 0) // 下
+	p.Fill(ui.Rect{X: dr.X, Y: sr.Y, W: sr.X - dr.X, H: sr.H}, dim, 0)                        // 左
+	p.Fill(ui.Rect{X: sr.X + sr.W, Y: sr.Y, W: dr.X + dr.W - (sr.X + sr.W), H: sr.H}, dim, 0) // 右
 
 	white := ui.RGB(255, 255, 255)
 	p.Stroke(sr, white, 0, 2)

@@ -40,6 +40,16 @@ func savedPercent(src, out int64) int64 {
 	return (src - out) * 100 / src
 }
 
+// savedPercentText 把节省比例格式化为带符号文本：变小为 -N%，变大为 +N%。
+func savedPercentText(src, out int64) string {
+	pct := savedPercent(src, out)
+	sign := "-"
+	if pct < 0 {
+		sign, pct = "+", -pct
+	}
+	return fmt.Sprintf("%s%d%%", sign, pct)
+}
+
 // truncate 按 rune 截断过长文本并加省略号。
 func truncate(s string, max int) string {
 	r := []rune(s)

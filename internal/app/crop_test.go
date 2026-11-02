@@ -7,30 +7,32 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// TestDefaultCropRect 验证默认裁剪框：按输出长宽比取居中最大矩形，
-// 无输出尺寸时为整张图。
+// TestDefaultCropRect 验证默认裁剪框取「调整大小」的输出尺寸并居中，
+// 输出大于原图时等比缩到原图内，无输出尺寸时为整张图。
 func TestDefaultCropRect(t *testing.T) {
 	b := image.Rect(0, 0, 200, 100)
 
 	if got := defaultCropRect(b, 0, 0); got != b {
 		t.Errorf("无输出尺寸应为整张图, got %v", got)
 	}
-	// 16:9 在 2:1 图上：高受限（ch=100, cw=177），左右居中
-	got := defaultCropRect(b, 1600, 900)
-	want := image.Rect(11, 0, 188, 100)
+	// 输出 160×80：按输出尺寸居中放置
+	got := defaultCropRect(b, 160, 80)
+	want := image.Rect(20, 10, 180, 90)
 	if got != want {
-		t.Errorf("16:9 默认框 = %v, 期望 %v", got, want)
+		t.Errorf("160×80 默认框 = %v, 期望 %v", got, want)
 	}
-	// 1:1 在 2:1 图上：宽受限
-	got = defaultCropRect(b, 1, 1)
-	if got.Dx() != 100 || got.Dy() != 100 || got.Min.X != 50 {
-		t.Errorf("1:1 默认框 = %v", got)
+	// 输出大于原图：等比缩到原图内（16:9 高受限，宽 178）
+	got = defaultCropRect(b, 1600, 900)
+	want = image.Rect(11, 0, 189, 100)
+	if got != want {
+		t.Errorf("超大输出默认框 = %v, 期望 %v", got, want)
 	}
 	// 带偏移的图像边界
 	off := image.Rect(10, 20, 210, 120)
-	got = defaultCropRect(off, 1, 1)
-	if got.Min.X != 60 || got.Min.Y != 20 || got.Max.X != 160 || got.Max.Y != 120 {
-		t.Errorf("偏移边界默认框 = %v", got)
+	got = defaultCropRect(off, 100, 50)
+	want = image.Rect(60, 45, 160, 95)
+	if got != want {
+		t.Errorf("偏移边界默认框 = %v, 期望 %v", got, want)
 	}
 }
 
@@ -185,8 +187,8 @@ func TestCropAspect(t *testing.T) {
 	if got := a.cropAspect(); got != 1.5 {
 		t.Errorf("未设置输出宽高时应按源图比例 1.5, got %v", got)
 	}
-	a.maxWidth, a.maxHeight = 1920, 1080
-	if got := a.cropAspect(); got != a.maxWidth/a.maxHeight {
+	a.defaults.maxWidth, a.defaults.maxHeight = 1920, 1080
+	if got := a.cropAspect(); got != a.defaults.maxWidth/a.defaults.maxHeight {
 		t.Errorf("输出宽高已设置时应按输出比例, got %v", got)
 	}
 }

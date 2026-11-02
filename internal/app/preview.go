@@ -45,6 +45,7 @@ type preview struct {
 
 	// 裁剪
 	cropRect  image.Rectangle // 选区（当前源图像素坐标）；Empty 表示待生成默认框
+	cropAuto  bool            // 选区仍是默认框，随「调整大小」数值更新
 	crop      cropDrag        // 拖动状态
 	cropRev   int             // 裁剪版本号，纳入模拟键以触发重新生成
 	canvas    ui.Rect         // 上一帧裁剪画布的范围（悬停手柄检测用）
@@ -99,6 +100,7 @@ func (a *App) OpenPreview(i int) {
 		return
 	}
 	a.simGen++
+	a.sel = i // 预览即选中该文件，设置区随之切换
 	a.pv = preview{idx: i, open: true, split: 50}
 }
 
@@ -125,8 +127,9 @@ func (a *App) maybeSimulate() {
 	if !pv.open || pv.busy || pv.err != "" || pv.crop.mode != cropNone {
 		return // 拖动裁剪框时不重新生成
 	}
-	format := strings.ToLower(a.targetFormat)
-	q, w, h := int(a.quality), int(a.maxWidth), int(a.maxHeight)
+	st := a.previewSettings()
+	format := strings.ToLower(st.targetFormat)
+	q, w, h := int(st.quality), int(st.maxWidth), int(st.maxHeight)
 	if pv.outB != nil && pv.simFmt == format && pv.simQ == q && pv.simW == w &&
 		pv.simH == h && pv.simCrop == pv.cropRev {
 		return // 已是当前设置的结果
@@ -218,11 +221,6 @@ func (a *App) applySim(r simResult) {
 
 // simStats 组合预览统计文本。
 func simStats(srcSize int64, r simResult) string {
-	pct := savedPercent(srcSize, r.outSize)
-	sign := "-"
-	if pct < 0 {
-		sign, pct = "+", -pct
-	}
 	label := strings.ToUpper(r.format)
 	f, ok := imgfmt.ByName(r.format)
 	switch {
@@ -231,8 +229,9 @@ func simStats(srcSize int64, r simResult) string {
 	case ok:
 		label += "（无损）"
 	}
-	return fmt.Sprintf("%s → %s（%s%d%%）· %d×%d · %s",
-		humanSize(srcSize), humanSize(r.outSize), sign, pct, r.outW, r.outH, label)
+	return fmt.Sprintf("%s → %s（%s）· %d×%d · %s",
+		humanSize(srcSize), humanSize(r.outSize), savedPercentText(srcSize, r.outSize),
+		r.outW, r.outH, label)
 }
 
 // --- 裁剪 ---
@@ -241,8 +240,9 @@ func simStats(srcSize int64, r simResult) string {
 // 输出宽高均已设置时按输出比例，否则按源图比例（原始尺寸）；
 // 图像未加载时返回 0。
 func (a *App) cropAspect() float64 {
-	if a.maxWidth > 0 && a.maxHeight > 0 {
-		return a.maxWidth / a.maxHeight
+	st := a.previewSettings()
+	if st.maxWidth > 0 && st.maxHeight > 0 {
+		return st.maxWidth / st.maxHeight
 	}
 	if img := a.pv.srcImg; img != nil {
 		if b := img.Bounds(); b.Dx() > 0 && b.Dy() > 0 {
@@ -252,14 +252,19 @@ func (a *App) cropAspect() float64 {
 	return 0
 }
 
-// ensureCropBox 保证裁剪页有选区：首次进入（或应用裁剪后）时
-// 按输出长宽比生成默认的可调节选区框。由裁剪页每帧调用。
+// ensureCropBox 保证裁剪页有选区：首次进入（或应用裁剪后）时按
+// 「调整大小」的输出宽高生成居中的默认框。默认框未手动调整过时
+// 随数值实时更新；用户拖动过选区后保持其选择。由裁剪页每帧调用。
 func (a *App) ensureCropBox() {
 	pv := &a.pv
-	if pv.tab != 1 || pv.srcImg == nil || !pv.cropRect.Empty() || pv.crop.mode != cropNone {
+	if pv.tab != 1 || pv.srcImg == nil || pv.crop.mode != cropNone {
 		return
 	}
-	pv.cropRect = defaultCropRect(pv.srcImg.Bounds(), int(a.maxWidth), int(a.maxHeight))
+	st := a.previewSettings()
+	if pv.cropRect.Empty() || pv.cropAuto {
+		pv.cropRect = defaultCropRect(pv.srcImg.Bounds(), int(st.maxWidth), int(st.maxHeight))
+		pv.cropAuto = true
+	}
 }
 
 // ResetCrop 撤销对该图已应用的裁剪，回到最初状态：重新加载原图、
@@ -275,16 +280,22 @@ func (a *App) ResetCrop() {
 		a.toast("重置失败：" + truncate(err.Error(), 80))
 		return
 	}
-	a.rows[i].job.Crop = nil
+	r := &a.rows[i]
+	hadCrop := r.job.Crop != nil
+	r.job.Crop = nil
 	a.pv.srcImg = img
 	a.pv.srcB = ui.NewBitmap(img)
 	a.pv.fitImg = nil // 缩放缓存失效
 	a.pv.cropRect = image.Rectangle{}
 	a.pv.crop.mode = cropNone
 	a.pv.cropRev++
-	if a.NumFiles() == 1 {
-		b := img.Bounds()
-		a.srcW, a.srcH = b.Dx(), b.Dy()
+	b := img.Bounds()
+	r.set.srcW, r.set.srcH = b.Dx(), b.Dy()
+	// 撤销裁剪后，该文件回到「原始」预设，输入框读取原图宽高。
+	// 仅在有裁剪时改动，避免未裁剪时的重置操作覆盖用户设置。
+	if hadCrop {
+		r.set.maxWidth, r.set.maxHeight = 0, 0
+		r.set.sizePreset = "原始"
 	}
 }
 
@@ -328,6 +339,7 @@ func (a *App) CropFrame(bounds ui.Rect, pressed, over bool, x, y float32) {
 		pv.crop.mode = h
 		pv.crop.orig = pv.cropRect
 		pv.crop.anchor = pt
+		pv.cropAuto = false // 手动调整后不再跟随「调整大小」
 		return
 	}
 
@@ -389,13 +401,15 @@ func (a *App) ApplyCrop() {
 	pv.crop.mode = cropNone
 	pv.cropRev++
 
+	// 裁剪只影响当前文件：记录裁剪区，并让它自己的「调整大小」与
+	// 裁剪结果同步，宽高取裁剪后的像素尺寸，预设切到自定义。
+	b := cropped.Bounds()
 	if i := pv.idx; i >= 0 && i < len(a.rows) {
-		a.rows[i].job.Crop = &applied
-	}
-	// 单张图时同步宽高联动所用的源图尺寸。
-	if a.NumFiles() == 1 {
-		b := cropped.Bounds()
-		a.srcW, a.srcH = b.Dx(), b.Dy()
+		r := &a.rows[i]
+		r.job.Crop = &applied
+		r.set.srcW, r.set.srcH = b.Dx(), b.Dy()
+		r.set.maxWidth, r.set.maxHeight = float64(b.Dx()), float64(b.Dy())
+		r.set.sizePreset = "自定义"
 	}
 }
 

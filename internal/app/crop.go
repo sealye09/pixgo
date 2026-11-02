@@ -125,27 +125,22 @@ func nearestHandle(sel ui.Rect, x, y float32) cropHandle {
 	return cropMove
 }
 
-// defaultCropRect 给出进入裁剪页时的默认选区：优先按输出长宽比
-// （maxW 与 maxH 均有效时）取居中的最大矩形，否则整张图。
+// defaultCropRect 给出进入裁剪页时的默认选区：尺寸取「调整大小」的
+// 输出宽高，居中放置；输出大于原图时按比例缩到原图内，输出宽高
+// 未知时（原始尺寸）为整张图。
 func defaultCropRect(b image.Rectangle, maxW, maxH int) image.Rectangle {
 	if maxW <= 0 || maxH <= 0 {
 		return b
 	}
-	w, h := float64(b.Dx()), float64(b.Dy())
-	aspect := float64(maxW) / float64(maxH)
-	cw, ch := w, w/aspect
-	if ch > h {
-		ch, cw = h, h*aspect
+	w, h := float64(maxW), float64(maxH)
+	if s := min(1, float64(b.Dx())/w, float64(b.Dy())/h); s < 1 {
+		w, h = w*s, h*s
 	}
-	if cw > w {
-		cw = w
-	}
-	if ch > h {
-		ch = h
-	}
-	x0 := b.Min.X + int((w-cw)/2)
-	y0 := b.Min.Y + int((h-ch)/2)
-	return image.Rect(x0, y0, x0+int(cw), y0+int(ch))
+	cw := min(max(1, int(math.Round(w))), b.Dx())
+	ch := min(max(1, int(math.Round(h))), b.Dy())
+	x0 := b.Min.X + (b.Dx()-cw)/2
+	y0 := b.Min.Y + (b.Dy()-ch)/2
+	return image.Rect(x0, y0, x0+cw, y0+ch)
 }
 
 // movedCrop 平移选区；出界时贴边停住。
