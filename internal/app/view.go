@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"pixgo/internal/app/theme"
 	appui "pixgo/internal/app/ui"
-	"pixgo/internal/imgfmt"
-	"strings"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -211,11 +209,6 @@ func (a *App) settings(c *ui.Context, th theme.Theme) {
 
 	ui.Column(c).Gap(theme.Space3).Disabled(!enabled).Children(func() {
 		appui.ResponsiveGrid(c, cells...)
-
-		// WebP 不显示质量滑块，补充说明其编码方式。
-		if f, ok := imgfmt.ByName(strings.ToLower(st.targetFormat)); ok && f.Name == "webp" {
-			ui.Text(c, "WebP 输出为无损编码，体积通常远小于 PNG").TextColor(th.MutedForeground)
-		}
 	})
 }
 
@@ -344,9 +337,20 @@ func (a *App) compareBox(c *ui.Context, th theme.Theme) {
 		p.Clip(ui.Rect{X: dr.X, Y: dr.Y, W: splitX - dr.X, H: dr.H}, 0, func() {
 			p.Image(a.pv.outB, dr, ui.Contain)
 		})
+		// 分割线与手柄采用「深色描边 + 白色主体」的双色画法：纯白在浅色
+		// 图片上会看不见，深色描边保证在明暗图片上都有足够对比。
+		p.Line(splitX, dr.Y, splitX, dr.Y+dr.H, 2*theme.Space0p5, theme.Black.Alpha(theme.Opacity40))
 		p.Line(splitX, dr.Y, splitX, dr.Y+dr.H, theme.Space0p5, theme.White)
-		handle := theme.Space2p5
-		p.Fill(ui.Rect{X: splitX - handle, Y: dr.Y + dr.H/2 - handle, W: handle * 2, H: handle * 2}, theme.White, handle)
+		handle := theme.Space2
+		ring := theme.SpacePx
+		p.Fill(ui.Rect{
+			X: splitX - handle - ring, Y: dr.Y + dr.H/2 - handle - ring,
+			W: (handle + ring) * 2, H: (handle + ring) * 2,
+		}, theme.Black.Alpha(theme.Opacity40), handle+ring)
+		p.Fill(ui.Rect{
+			X: splitX - handle, Y: dr.Y + dr.H/2 - handle,
+			W: handle * 2, H: handle * 2,
+		}, theme.White, handle)
 
 		// 角标：标出两侧内容（主题的 Inverse 色可能为透明，用显式深色）。
 		pill := func(x float32, s string) {
