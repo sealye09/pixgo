@@ -3,6 +3,7 @@ package app
 import (
 	"fmt"
 	"image"
+	"math"
 	"path/filepath"
 	"pixgo/internal/imgfmt"
 	"strings"
@@ -283,7 +284,7 @@ func (a *App) cropPage(c *ui.Context, t *ui.Theme) {
 			ui.Text(c, "正在等待图片加载…").TextColor(t.TextMuted)
 		}
 		ui.Spacer(c)
-		if ui.Button(c, "重置全图").Clicked() {
+		if ui.Button(c, "重置").Clicked() {
 			a.ResetCrop()
 		}
 		if ui.PrimaryButton(c, "应用裁剪").Disabled(!a.HasCropSelection()).Clicked() {
@@ -291,46 +292,99 @@ func (a *App) cropPage(c *ui.Context, t *ui.Theme) {
 		}
 	})
 	a.cropBox(c, t)
-	ui.Text(c, "拖动角/边调节选区，框内拖动移动位置，框外拖动重新框选").TextColor(t.TextMuted)
+	if a.cropAspect() > 0 {
+		ui.Text(c, "拖动四角等比调整选区，上下/左右边单独调整高/宽，框内拖动调整位置").TextColor(t.TextMuted)
+		return
+	}
+	ui.Text(c, "拖动四角或上下/左右边调整选区，框内拖动调整位置").TextColor(t.TextMuted)
 }
 
+// splitGrab 是对比分割线的可抓取半宽（屏幕像素）。
+const splitGrab = 16
+
 // compareBox 用自绘元素实现分割对比：左=当前设置的模拟输出，右=原图，
-// 可拖动分割线；角标标出两侧内容。
+// 可拖动分割线；角标标出两侧内容。图像按 Contain 适配（与裁剪页一致）。
 func (a *App) compareBox(c *ui.Context, t *ui.Theme) {
-	box := ui.Box(c).FillWidth().Grow(1).Clip().Background(t.Surface)
+	box := ui.Box(c).FillWidth().Grow(1).Clip().Background(t.Surface).Cursor(a.compareCursor())
 	box.Draw(func(p *ui.Painter, r ui.Rect) {
 		if a.pv.srcB == nil {
 			return
 		}
-		p.Image(a.pv.srcB, r, ui.Cover)
+		// 与裁剪页相同按 Contain 适配，保证两页图像显示大小一致；
+		// srcImg 异常缺失时退化为整个画布。
+		dr := r
+		if a.pv.srcImg != nil {
+			dr = imageFitRect(r, a.pv.srcImg.Bounds())
+		}
+		p.Image(a.pv.srcB, dr, ui.Contain)
 		if a.pv.outB == nil {
 			return
 		}
-		splitX := r.X + r.W*float32(a.pv.split)/100
-		p.Clip(ui.Rect{X: r.X, Y: r.Y, W: splitX - r.X, H: r.H}, 0, func() {
-			p.Image(a.pv.outB, r, ui.Cover)
+		splitX := dr.X + dr.W*float32(a.pv.split)/100
+		p.Clip(ui.Rect{X: dr.X, Y: dr.Y, W: splitX - dr.X, H: dr.H}, 0, func() {
+			p.Image(a.pv.outB, dr, ui.Contain)
 		})
 		white := ui.RGB(255, 255, 255)
-		p.Line(splitX, r.Y, splitX, r.Y+r.H, 2, white)
+		p.Line(splitX, dr.Y, splitX, dr.Y+dr.H, 2, white)
 		const handle = 9
-		p.Fill(ui.Rect{X: splitX - handle, Y: r.Y + r.H/2 - handle, W: handle * 2, H: handle * 2}, white, handle)
+		p.Fill(ui.Rect{X: splitX - handle, Y: dr.Y + dr.H/2 - handle, W: handle * 2, H: handle * 2}, white, handle)
 
 		// 角标：标出两侧内容（主题的 Inverse 色可能为透明，用显式深色）。
-		pill := func(x, w float32, s string) {
-			p.Fill(ui.Rect{X: x, Y: r.Y + 8, W: w, H: 22}, ui.RGBA(0, 0, 0, 0.7), 6)
-			p.Text(x+10, r.Y+23, s, 12, ui.RGB(255, 255, 255))
+		pill := func(x float32, s string) {
+			pillText(p, ui.Rect{X: x, Y: r.Y + 8, W: pillW(s), H: 22}, s, 12, ui.RGBA(0, 0, 0, 0.7), ui.RGB(255, 255, 255))
 		}
-		pill(r.X+8, 76, "转换预览")
-		pill(r.X+r.W-8-52, 52, "原图")
+		pill(r.X+8, "转换预览")
+		pill(r.X+r.W-8-pillW("原图"), "原图")
 	})
 
-	// 按住拖动（或点击）调整分割位置；查询指针让元素持续接收移动帧。
-	if x, _, _ := box.PointerPosition(); box.Pressed() {
-		if w := box.Bounds().W; w > 0 {
-			frac := min(max(x/w, 0), 1)
-			a.pv.split = float64(frac) * 100
+	// 记录画布与指针位置供下一帧悬停光标判断；查询指针让元素持续接收移动帧。
+	// PointerPosition 是元素局部坐标，Bounds 是窗口坐标，统一到窗口坐标。
+	x, _, _ := box.PointerPosition()
+	bx := box.Bounds()
+	wx := x + bx.X
+	a.pv.cmpCanvas, a.pv.cmpX = bx, wx
+
+	// 仅在分割线附近按下才可拖动调整分割位置。
+	if box.Pressed() {
+		// 分割比例按图像实际绘制区域计算，忽略两侧留白。
+		dr := bx
+		if a.pv.srcImg != nil {
+			dr = imageFitRect(bx, a.pv.srcImg.Bounds())
 		}
+		if dr.W > 0 {
+			splitX := dr.X + dr.W*float32(a.pv.split)/100
+			if !a.pv.splitDrag && math.Abs(float64(wx)-float64(splitX)) <= splitGrab {
+				a.pv.splitDrag = true // 在分割线附近按下才开始拖动
+			}
+			if a.pv.splitDrag {
+				frac := min(max((wx-dr.X)/dr.W, 0), 1)
+				a.pv.split = float64(frac) * 100
+			}
+		}
+	} else {
+		a.pv.splitDrag = false
 	}
+}
+
+// compareCursor 返回对比页指针处应显示的鼠标样式：悬停或拖动分割线时
+// 为左右调整箭头。依据上一帧记录的画布范围与指针位置判断。
+func (a *App) compareCursor() ui.Cursor {
+	pv := &a.pv
+	if pv.splitDrag {
+		return ui.CursorResizeEW
+	}
+	dr := pv.cmpCanvas
+	if pv.srcImg != nil {
+		dr = imageFitRect(dr, pv.srcImg.Bounds())
+	}
+	if dr.W <= 0 {
+		return ui.CursorDefault
+	}
+	splitX := dr.X + dr.W*float32(pv.split)/100
+	if math.Abs(float64(pv.cmpX)-float64(splitX)) <= splitGrab {
+		return ui.CursorResizeEW
+	}
+	return ui.CursorDefault
 }
 
 // cropBox 是裁剪画布：原图 Contain 适配，选区外压暗，白框 + 手柄 +
@@ -341,8 +395,8 @@ func (a *App) cropBox(c *ui.Context, t *ui.Theme) {
 		a.drawCrop(p, r)
 	})
 	// 查询指针让元素持续接收移动帧；交互状态机在 preview.go。
-	x, y, _ := box.PointerPosition()
-	a.CropFrame(box.Bounds(), box.Pressed(), x, y)
+	x, y, over := box.PointerPosition()
+	a.CropFrame(box.Bounds(), box.Pressed(), over, x, y)
 }
 
 // drawCrop 渲染裁剪画布：原图 Contain 适配，选区外压暗，
@@ -353,7 +407,7 @@ func (a *App) drawCrop(p *ui.Painter, r ui.Rect) {
 		return
 	}
 	b := m.Bounds()
-	dr := fitContainRect(r, b)
+	dr := imageFitRect(r, b)
 	p.Image(a.pv.srcB, dr, ui.Contain)
 
 	sel := a.pv.cropRect
@@ -371,24 +425,50 @@ func (a *App) drawCrop(p *ui.Painter, r ui.Rect) {
 
 	white := ui.RGB(255, 255, 255)
 	p.Stroke(sr, white, 0, 2)
-	// 角与边中点的手柄；边中点画小一些以示与角的区别。
-	for _, z := range handleZones(sr, 10, 6) {
-		rz := z.r
-		if z.h >= cropN && z.h <= cropE {
-			rz.X, rz.Y = rz.X+2, rz.Y+2
-			rz.W, rz.H = rz.W-4, rz.H-4
-		}
-		p.Fill(rz, white, 2)
+	// 角与边中点的手柄，尺寸与命中判定一致（所见即可抓取）。
+	for _, z := range handleZones(sr, handleCorner, handleEdge) {
+		p.Fill(z.r, white, 2)
 	}
 
 	// 尺寸角标：选区右下角内侧，越界时贴画布右下角。
 	label := fmt.Sprintf("%d×%d", sel.Dx(), sel.Dy())
-	const pad = float32(8)
-	lw := float32(len(label))*7 + 16
+	lw := pillW(label)
 	lx := min(sr.X+sr.W-lw, r.X+r.W-lw)
 	ly := min(sr.Y+sr.H-26, r.Y+r.H-26)
-	p.Fill(ui.Rect{X: lx, Y: ly, W: lw, H: 22}, ui.RGBA(0, 0, 0, 0.7), 6)
-	p.Text(lx+pad, ly+15, label, 12, ui.RGB(255, 255, 255))
+	pillText(p, ui.Rect{X: lx, Y: ly, W: lw, H: 22}, label, 12, ui.RGBA(0, 0, 0, 0.7), ui.RGB(255, 255, 255))
+}
+
+// imageFitRect 计算图像在对比/裁剪画布内的 Contain 绘制区域，
+// 四周留出少量边距，使贴边的选区角/边手柄仍在画布内可抓取。
+func imageFitRect(box ui.Rect, b image.Rectangle) ui.Rect {
+	const margin = 6
+	return fitContainRect(ui.Rect{
+		X: box.X + margin, Y: box.Y + margin,
+		W: box.W - 2*margin, H: box.H - 2*margin,
+	}, b)
+}
+
+// estTextWidth 估算文本绘制宽度：CJK 等全宽字符按字号，其余按 0.6 倍。
+func estTextWidth(s string, size float32) float32 {
+	w := float32(0)
+	for _, r := range s {
+		if r > 0x2E80 {
+			w += size
+		} else {
+			w += size * 0.6
+		}
+	}
+	return w
+}
+
+// pillW 按文本估算角标条宽度（左右各留 10 内边距，字号 12）。
+func pillW(s string) float32 { return estTextWidth(s, 12) + 20 }
+
+// pillText 画圆角底色条并在其中绘制水平、垂直居中的文字
+// （Painter.Text 以文字行框左上角定位，行高约为字号的 1.33 倍）。
+func pillText(p *ui.Painter, r ui.Rect, s string, size float32, bg, fg ui.Color) {
+	p.Fill(r, bg, 6)
+	p.Text(r.X+(r.W-estTextWidth(s, size))/2, r.Y+(r.H-size*1.33)/2, s, size, fg)
 }
 
 // fitContainRect 计算 Contain 适配时图像在容器内的实际绘制区域。

@@ -14,10 +14,11 @@ import (
 // preview 是前后对比预览面板的状态。仅在主线程读写；
 // 后台模拟的结果通过 dispatch 送回，过期的结果按代数丢弃。
 type preview struct {
-	idx   int     // 预览的行下标
-	open  bool    // 面板是否打开
-	tab   int     // 0 对比预览，1 裁剪
-	split float64 // 分割位置 0-100
+	idx       int     // 预览的行下标
+	open      bool    // 面板是否打开
+	tab       int     // 0 对比预览，1 裁剪
+	split     float64 // 分割位置 0-100
+	splitDrag bool    // 是否正在拖动对比分割线
 
 	busy bool
 	err  string
@@ -43,11 +44,13 @@ type preview struct {
 	simCrop int    // 上次模拟时的裁剪版本号
 
 	// 裁剪
-	cropRect image.Rectangle // 选区（当前源图像素坐标）；Empty 表示待生成默认框
-	crop     cropDrag        // 拖动状态
-	cropRev  int             // 裁剪版本号，纳入模拟键以触发重新生成
-	canvas   ui.Rect         // 上一帧裁剪画布的范围（悬停手柄检测用）
-	px, py   float32         // 上一帧指针在画布内的位置
+	cropRect  image.Rectangle // 选区（当前源图像素坐标）；Empty 表示待生成默认框
+	crop      cropDrag        // 拖动状态
+	cropRev   int             // 裁剪版本号，纳入模拟键以触发重新生成
+	canvas    ui.Rect         // 上一帧裁剪画布的范围（悬停手柄检测用）
+	px, py    float32         // 上一帧指针在画布内的位置
+	cmpCanvas ui.Rect         // 上一帧对比画布的范围（分割线悬停检测用）
+	cmpX      float32         // 上一帧指针在对比画布内的位置
 }
 
 // simJob 是一次预览模拟的输入快照，交给后台 goroutine，主线程可继续改状态。
@@ -234,6 +237,21 @@ func simStats(srcSize int64, r simResult) string {
 
 // --- 裁剪 ---
 
+// cropAspect 返回四角等比缩放锁定的长宽比（宽/高）：
+// 输出宽高均已设置时按输出比例，否则按源图比例（原始尺寸）；
+// 图像未加载时返回 0。
+func (a *App) cropAspect() float64 {
+	if a.maxWidth > 0 && a.maxHeight > 0 {
+		return a.maxWidth / a.maxHeight
+	}
+	if img := a.pv.srcImg; img != nil {
+		if b := img.Bounds(); b.Dx() > 0 && b.Dy() > 0 {
+			return float64(b.Dx()) / float64(b.Dy())
+		}
+	}
+	return 0
+}
+
 // ensureCropBox 保证裁剪页有选区：首次进入（或应用裁剪后）时
 // 按输出长宽比生成默认的可调节选区框。由裁剪页每帧调用。
 func (a *App) ensureCropBox() {
@@ -244,53 +262,84 @@ func (a *App) ensureCropBox() {
 	pv.cropRect = defaultCropRect(pv.srcImg.Bounds(), int(a.maxWidth), int(a.maxHeight))
 }
 
-// ResetCrop 把选区恢复为整张图。
+// ResetCrop 撤销对该图已应用的裁剪，回到最初状态：重新加载原图、
+// 清除任务上的裁剪记录，选区清空待按输出比例重新生成默认框。
+// 重置是低频操作，直接同步解码原图。
 func (a *App) ResetCrop() {
-	if a.pv.srcImg == nil {
+	i := a.pv.idx
+	if i < 0 || i >= len(a.rows) {
 		return
 	}
-	a.pv.cropRect = a.pv.srcImg.Bounds()
+	img, err := core.DecodeFile(a.rows[i].job.SourcePath)
+	if err != nil {
+		a.toast("重置失败：" + truncate(err.Error(), 80))
+		return
+	}
+	a.rows[i].job.Crop = nil
+	a.pv.srcImg = img
+	a.pv.srcB = ui.NewBitmap(img)
+	a.pv.fitImg = nil // 缩放缓存失效
+	a.pv.cropRect = image.Rectangle{}
+	a.pv.crop.mode = cropNone
+	a.pv.cropRev++
+	if a.NumFiles() == 1 {
+		b := img.Bounds()
+		a.srcW, a.srcH = b.Dx(), b.Dy()
+	}
 }
 
-// CropFrame 处理裁剪画布的每帧指针输入（画布内屏幕坐标）。
-// 按下时按命中部位开始移动/缩放/新框选，拖动中持续更新选区。
-func (a *App) CropFrame(bounds ui.Rect, pressed bool, x, y float32) {
+// CropFrame 处理裁剪画布的每帧指针输入（画布内屏幕坐标，over 表示
+// 指针是否在画布内）。按下时按命中部位开始移动/缩放，框外按下取
+// 最近的角/边调整选区；拖动中指针短暂离开画布不中断，回到画布内
+// 且未按下时结束。锁定输出长宽比时缩放按比例进行。
+func (a *App) CropFrame(bounds ui.Rect, pressed, over bool, x, y float32) {
 	m := a.pv.srcImg
 	if m == nil {
 		return
 	}
-	a.pv.canvas, a.pv.px, a.pv.py = bounds, x, y
-	vm := cropViewMap{dr: fitContainRect(bounds, m.Bounds()), b: m.Bounds()}
+	pv := &a.pv
+	// PointerPosition 是元素局部坐标，Bounds 是窗口坐标；命中判定、
+	// 像素映射与绘制都用窗口坐标，这里先把指针换算过去。
+	wx, wy := x+bounds.X, y+bounds.Y
+	a.pv.canvas, a.pv.px, a.pv.py = bounds, wx, wy
+	if pv.crop.mode == cropNone {
+		if !pressed {
+			return
+		}
+	} else if over && !pressed {
+		// 按下状态无法在画布外跟踪，回到画布内仍未按下即结束拖动。
+		pv.crop.mode = cropNone
+		return
+	}
+	vm := cropViewMap{dr: imageFitRect(bounds, m.Bounds()), b: m.Bounds()}
 	if vm.dr.W <= 0 || vm.dr.H <= 0 {
 		return
 	}
 
-	if !pressed {
-		a.pv.crop.mode = cropNone
-		return
-	}
-
-	pv := &a.pv
-	pt := vm.toPix(x, y)
+	pt := vm.toPix(wx, wy)
 	sel := vm.selRect(pv.cropRect)
+	aspect := a.cropAspect()
 	if pv.crop.mode == cropNone {
-		h := hitHandle(sel, x, y)
+		h := hitHandle(sel, wx, wy)
+		if h == cropDraw {
+			// 框外按下不重新框选，改为拖动最近的角/边调整选区。
+			h = nearestHandle(sel, wx, wy)
+		}
 		pv.crop.mode = h
 		pv.crop.orig = pv.cropRect
 		pv.crop.anchor = pt
-		if h == cropDraw {
-			pv.cropRect = image.Rect(pt.X, pt.Y, pt.X, pt.Y)
-		}
 		return
 	}
 
 	switch pv.crop.mode {
 	case cropMove:
 		pv.cropRect = movedCrop(pv.crop.orig, pv.crop.anchor, pt, m.Bounds())
-	case cropDraw:
-		pv.cropRect = drawnCrop(pv.crop.anchor, pt, m.Bounds())
 	default:
-		pv.cropRect = resizeCrop(pv.crop.orig, pv.crop.mode, pt, m.Bounds())
+		if aspect > 0 {
+			pv.cropRect = resizeCropLocked(pv.crop.orig, pv.crop.mode, pt, m.Bounds(), aspect)
+		} else {
+			pv.cropRect = resizeCrop(pv.crop.orig, pv.crop.mode, pt, m.Bounds())
+		}
 	}
 }
 
@@ -307,8 +356,14 @@ func (a *App) HoverCursor() ui.Cursor {
 	if pv.srcImg == nil {
 		return ui.CursorCrosshair
 	}
-	vm := cropViewMap{dr: fitContainRect(pv.canvas, pv.srcImg.Bounds()), b: pv.srcImg.Bounds()}
-	return hitHandle(vm.selRect(pv.cropRect), pv.px, pv.py).cursor()
+	vm := cropViewMap{dr: imageFitRect(pv.canvas, pv.srcImg.Bounds()), b: pv.srcImg.Bounds()}
+	sel := vm.selRect(pv.cropRect)
+	h := hitHandle(sel, pv.px, pv.py)
+	if h == cropDraw {
+		// 框外与拖动行为一致，按最近角/边显示调整光标。
+		h = nearestHandle(sel, pv.px, pv.py)
+	}
+	return h.cursor()
 }
 
 // ApplyCrop 应用裁剪：裁剪源图缓存、把区域换算为原始文件坐标记录到任务，

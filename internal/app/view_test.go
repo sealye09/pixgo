@@ -153,10 +153,13 @@ func TestApplyCrop(t *testing.T) {
 	if b := a.pv.cropRect; b != m.Bounds() {
 		t.Fatalf("默认选区应为整张图, got %v", b)
 	}
-	// 模拟拖动 west 边把选区左边缘拖到 x=10（画布 100x80 恰好 1:1 映射像素）
+	// 模拟拖动 west 边把选区左边缘拖到像素 x=10：
+	// imageFitRect 留边后按 Contain 映射，把目标像素换算为画布屏幕坐标。
+	dr := imageFitRect(ui.Rect{X: 0, Y: 0, W: 100, H: 80}, m.Bounds())
+	x := dr.X + dr.W*10/100
 	a.pv.crop.mode = cropW
 	a.pv.crop.orig = a.pv.cropRect
-	a.CropFrame(ui.Rect{X: 0, Y: 0, W: 100, H: 80}, true, 10, 40)
+	a.CropFrame(ui.Rect{X: 0, Y: 0, W: 100, H: 80}, true, true, x, 40)
 	a.ApplyCrop()
 
 	if !a.pv.cropRect.Empty() {

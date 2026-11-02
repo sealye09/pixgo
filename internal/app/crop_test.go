@@ -88,6 +88,77 @@ func TestResizeCrop(t *testing.T) {
 	}
 }
 
+// TestResizeCropLocked 验证锁定输出长宽比时的调整：四角等比缩放，
+// 边手柄只调单个维度；结果约束在图像范围内且不小于最小边长。
+func TestResizeCropLocked(t *testing.T) {
+	const aspect = 2.0
+	b := image.Rect(0, 0, 400, 200)
+
+	// 四角等比：以对角为锚点、保持输出比例、越界时钳制。
+	corners := []struct {
+		name string
+		cur  image.Rectangle
+		h    cropHandle
+		pt   image.Point
+		want image.Rectangle
+	}{
+		{"SE 角以对角为锚点等比放大", image.Rect(100, 50, 200, 100), cropSE, image.Point{X: 300, Y: 100}, image.Rect(100, 50, 300, 150)},
+		{"NE 角以对角为锚点等比放大", image.Rect(100, 50, 200, 100), cropNE, image.Point{X: 250, Y: 25}, image.Rect(100, 25, 250, 100)},
+		{"NW 角以对角为锚点等比放大", image.Rect(100, 50, 200, 100), cropNW, image.Point{X: 50, Y: 25}, image.Rect(50, 25, 200, 100)},
+		{"SE 角放大在图像右下角钳制且保持比例", image.Rect(200, 100, 300, 150), cropSE, image.Point{X: 500, Y: 250}, image.Rect(200, 100, 400, 200)},
+	}
+	for _, tc := range corners {
+		got := resizeCropLocked(tc.cur, tc.h, tc.pt, b, aspect)
+		if got != tc.want {
+			t.Errorf("%s: got %v, 期望 %v", tc.name, got, tc.want)
+			continue
+		}
+		if !got.In(b) {
+			t.Errorf("%s: 结果 %v 越出图像范围 %v", tc.name, got, b)
+		}
+		if got.Dx() != 2*got.Dy() {
+			t.Errorf("%s: 结果 %v 不满足 2:1 比例", tc.name, got)
+		}
+		if got.Dx() < cropMinPix || got.Dy() < cropMinPix {
+			t.Errorf("%s: 结果 %v 小于最小边长 %d", tc.name, got, cropMinPix)
+		}
+	}
+
+	// 边手柄只调单轴：左右改宽、上下改高，另一轴保持不变。
+	edges := []struct {
+		name string
+		cur  image.Rectangle
+		h    cropHandle
+		pt   image.Point
+		want image.Rectangle
+	}{
+		{"E 边只调宽度", image.Rect(100, 75, 200, 125), cropE, image.Point{X: 300, Y: 99}, image.Rect(100, 75, 300, 125)},
+		{"E 边拖过锚点保持最小宽度", image.Rect(100, 75, 200, 125), cropE, image.Point{X: 95, Y: 100}, image.Rect(100, 75, 108, 125)},
+		{"W 边只调宽度", image.Rect(100, 75, 200, 125), cropW, image.Point{X: 20, Y: 100}, image.Rect(20, 75, 200, 125)},
+		{"S 边只调高度", image.Rect(100, 50, 200, 100), cropS, image.Point{X: 150, Y: 175}, image.Rect(100, 50, 200, 175)},
+		{"N 边只调高度", image.Rect(100, 50, 200, 100), cropN, image.Point{X: 150, Y: 10}, image.Rect(100, 10, 200, 100)},
+	}
+	for _, tc := range edges {
+		got := resizeCropLocked(tc.cur, tc.h, tc.pt, b, aspect)
+		if got != tc.want {
+			t.Errorf("%s: got %v, 期望 %v", tc.name, got, tc.want)
+			continue
+		}
+		if !got.In(b) {
+			t.Errorf("%s: 结果 %v 越出图像范围 %v", tc.name, got, b)
+		}
+		if (tc.h == cropE || tc.h == cropW) && (got.Min.Y != tc.cur.Min.Y || got.Max.Y != tc.cur.Max.Y) {
+			t.Errorf("%s: 高度不应变化, got %v", tc.name, got)
+		}
+		if (tc.h == cropN || tc.h == cropS) && (got.Min.X != tc.cur.Min.X || got.Max.X != tc.cur.Max.X) {
+			t.Errorf("%s: 宽度不应变化, got %v", tc.name, got)
+		}
+		if got.Dx() < cropMinPix || got.Dy() < cropMinPix {
+			t.Errorf("%s: 结果 %v 小于最小边长 %d", tc.name, got, cropMinPix)
+		}
+	}
+}
+
 // TestMovedCrop 验证选区平移与贴边。
 func TestMovedCrop(t *testing.T) {
 	b := image.Rect(0, 0, 200, 100)
@@ -106,20 +177,40 @@ func TestMovedCrop(t *testing.T) {
 	}
 }
 
-// TestDrawnCrop 验证框外拖动新建选区的归一化与约束。
-func TestDrawnCrop(t *testing.T) {
-	b := image.Rect(0, 0, 200, 100)
-	// 反向拖动自动归一化
-	got := drawnCrop(image.Point{X: 100, Y: 80}, image.Point{X: 20, Y: 10}, b)
-	want := image.Rect(20, 10, 100, 80)
-	if got != want {
-		t.Errorf("反向框选 = %v, 期望 %v", got, want)
+// TestCropAspect 验证四角锁定比例：输出宽高均设置时按输出比例，
+// 否则回退到源图比例（原始尺寸）。
+func TestCropAspect(t *testing.T) {
+	a := New()
+	a.pv.srcImg = image.Rect(0, 0, 300, 200) // 源图 3:2
+	if got := a.cropAspect(); got != 1.5 {
+		t.Errorf("未设置输出宽高时应按源图比例 1.5, got %v", got)
 	}
-	// 拖出边界裁回
-	got = drawnCrop(image.Point{X: 190, Y: 90}, image.Point{X: 250, Y: 150}, b)
-	want = image.Rect(190, 90, 200, 100)
-	if got != want {
-		t.Errorf("越界框选 = %v, 期望 %v", got, want)
+	a.maxWidth, a.maxHeight = 1920, 1080
+	if got := a.cropAspect(); got != a.maxWidth/a.maxHeight {
+		t.Errorf("输出宽高已设置时应按输出比例, got %v", got)
+	}
+}
+
+// TestNearestHandle 验证框外按下时选中最近方位的角/边进行调整。
+func TestNearestHandle(t *testing.T) {
+	sel := ui.Rect{X: 100, Y: 100, W: 200, H: 100}
+	cases := []struct {
+		x, y float32
+		want cropHandle
+	}{
+		{50, 80, cropNW},   // 左上方向
+		{350, 80, cropNE},  // 右上方向
+		{50, 250, cropSW},  // 左下方向
+		{350, 250, cropSE}, // 右下方向
+		{50, 150, cropW},   // 正左
+		{350, 150, cropE},  // 正右
+		{200, 50, cropN},   // 正上
+		{200, 250, cropS},  // 正下
+	}
+	for _, tc := range cases {
+		if got := nearestHandle(sel, tc.x, tc.y); got != tc.want {
+			t.Errorf("nearestHandle(%v,%v) = %v, 期望 %v", tc.x, tc.y, got, tc.want)
+		}
 	}
 }
 
