@@ -35,7 +35,6 @@ func TestFromMapsSemanticRoles(t *testing.T) {
 		{"border", th.Border, base.Border},
 		{"input", th.Input, base.Border},
 		{"ring", th.Ring, base.Focus},
-		{"success", th.Success, base.Success},
 	}
 	for _, c := range cases {
 		if c.got != c.want {
@@ -46,7 +45,7 @@ func TestFromMapsSemanticRoles(t *testing.T) {
 		t.Errorf("radius = %v, want %v", th.Radius, base.Radius)
 	}
 
-	wantAccent := base.Accent.Alpha(RowActiveAlpha).Over(base.Background)
+	wantAccent := base.Accent.Alpha(Opacity10).Over(base.Background)
 	if th.Accent != wantAccent {
 		t.Errorf("accent = %v, want %v", th.Accent, wantAccent)
 	}

@@ -34,7 +34,7 @@ func (a *App) view(c *ui.Context) {
 		c.Toast(msg)
 	}
 
-	root := ui.Column(c).Fill().Padding(theme.PagePadding).Gap(theme.SectionGap)
+	root := ui.Column(c).Fill().Padding(theme.Space4).Gap(theme.Space3)
 	// 支持把图片文件拖进窗口。
 	if files := root.DroppedFiles(); len(files) > 0 {
 		a.addDropped(files)
@@ -61,8 +61,8 @@ func (a *App) workArea(c *ui.Context, th theme.Theme) {
 
 // header 是标题栏：应用名、副标题与文件数徽标。
 func (a *App) header(c *ui.Context, th theme.Theme) {
-	ui.Row(c).Gap(theme.HeaderGap).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, "PixGo").FontSize(theme.TitleFontSize).Bold()
+	ui.Row(c).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
+		ui.Text(c, "PixGo").FontSize(theme.FontXL).Bold()
 		ui.Text(c, "图片压缩与格式转换").TextColor(th.MutedForeground)
 		if n := a.NumFiles(); n > 0 {
 			ui.Badge(c, fmt.Sprintf("%d 张", n)).MarginStart(ui.Auto)
@@ -73,8 +73,8 @@ func (a *App) header(c *ui.Context, th theme.Theme) {
 // fileArea 是文件列表区；空列表时显示引导提示。
 func (a *App) fileArea(c *ui.Context, th theme.Theme) {
 	if a.NumFiles() == 0 {
-		ui.Column(c).Grow(1).Center().Gap(theme.EmptyStateGap).Children(func() {
-			ui.Text(c, "尚未添加图片").FontSize(theme.EmptyTitleSize).TextColor(th.MutedForeground)
+		ui.Column(c).Grow(1).Center().Gap(theme.Space1p5).Children(func() {
+			ui.Text(c, "尚未添加图片").FontSize(theme.FontBase).TextColor(th.MutedForeground)
 			ui.Text(c, "点击「添加图片」选择文件，或直接把图片拖进窗口").TextColor(th.MutedForeground)
 		})
 		return
@@ -82,7 +82,7 @@ func (a *App) fileArea(c *ui.Context, th theme.Theme) {
 	list := ui.List(
 		c,
 		&a.list, a.NumFiles(),
-		func(i int) { a.fileRow(c, th, i) }).Grow(1).Gap(theme.ListGap)
+		func(i int) { a.fileRow(c, th, i) }).Grow(1).Gap(theme.Space2)
 	if list.Changed() {
 		a.onSelectionChanged() // 选中别的文件时，预览跟着切换
 	}
@@ -112,22 +112,22 @@ func (a *App) fileRow(c *ui.Context, th theme.Theme, i int) {
 		statusColor = th.Destructive
 	}
 
-	ui.Row(c).Gap(theme.RowGap).AlignItems(ui.Center).
-		PaddingX(theme.RowPaddingX).PaddingY(theme.RowPaddingY).
+	ui.Row(c).Gap(theme.Space3).AlignItems(ui.Center).
+		PaddingX(theme.Space2p5).PaddingY(theme.Space1p5).
 		Radius(th.Radius).Background(bg).Children(func() {
-		ui.Column(c).Grow(1).Gap(theme.RowTextGap).Children(func() {
-			ui.Row(c).Gap(theme.RowLineGap).AlignItems(ui.Center).Children(func() {
+		ui.Column(c).Grow(1).Gap(theme.Space0p5).Children(func() {
+			ui.Row(c).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, a.RowName(i)).Bold().Grow(1).Ellipsis("…").TextColor(th.Foreground)
 				if s := a.RowStatus(i); s != "" {
-					ui.Text(c, s).FontSize(theme.FontCaption).TextColor(statusColor)
+					ui.Text(c, s).FontSize(theme.FontXS).TextColor(statusColor)
 				}
 			})
-			ui.Text(c, a.RowSummary(i)).FontSize(theme.FontCaption).TextColor(th.MutedForeground)
+			ui.Text(c, a.RowSummary(i)).FontSize(theme.FontXS).TextColor(th.MutedForeground)
 		})
 		if a.Running() {
 			return // 转换中不提供行内操作
 		}
-		ui.Row(c).Gap(theme.RowActionGap).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(theme.Space1p5).AlignItems(ui.Center).Children(func() {
 			if appui.SmallButton(c, "预览").Clicked() {
 				a.OpenPreview(i)
 			}
@@ -160,10 +160,10 @@ func (a *App) settings(c *ui.Context, th theme.Theme) {
 	}
 	quality := func() {
 		appui.Param(c, "质量", func() {
-			ui.Row(c).Gap(theme.ParamGap).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(theme.Space2p5).AlignItems(ui.Center).Children(func() {
 				// 滑块随窗口拉伸，保持足够长的调节行程。
 				ui.StepSlider(c, &st.quality, 10, 100, 5).Grow(1)
-				ui.Textf(c, "%d", int(st.quality)).Width(theme.QualityValueWidth).TextAlign(ui.Center)
+				ui.Textf(c, "%d", int(st.quality)).Width(theme.Space7).TextAlign(ui.Center)
 			})
 		})
 	}
@@ -172,7 +172,7 @@ func (a *App) settings(c *ui.Context, th theme.Theme) {
 			// 原始预设显示源图像素宽高且只读；编辑输入框即转为自定义。
 			w, h := a.sizeDisplay(st)
 			readOnly := st.sizePreset == "原始"
-			row := ui.Row(c).Gap(theme.ParamGap).AlignItems(ui.Center)
+			row := ui.Row(c).Gap(theme.Space2p5).AlignItems(ui.Center)
 			row.Children(func() {
 				if ui.Select(c, &st.sizePreset, SizePresetNames()).Changed() {
 					a.applySizePreset(st)
@@ -194,7 +194,7 @@ func (a *App) settings(c *ui.Context, th theme.Theme) {
 	}
 	outDir := func() {
 		appui.Param(c, "输出目录", func() {
-			ui.Row(c).Gap(theme.ControlGap).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 				ui.TextInput(c, &st.outputDir).Placeholder("默认保存到原图所在目录").Grow(1)
 				if ui.Button(c, "选择").Clicked() {
 					a.PickOutputDir()
@@ -209,7 +209,7 @@ func (a *App) settings(c *ui.Context, th theme.Theme) {
 		cells = append(cells, quality)
 	}
 
-	ui.Column(c).Gap(theme.SettingsGap).Disabled(!enabled).Children(func() {
+	ui.Column(c).Gap(theme.Space3).Disabled(!enabled).Children(func() {
 		appui.ResponsiveGrid(c, cells...)
 
 		// WebP 不显示质量滑块，补充说明其编码方式。
@@ -228,23 +228,23 @@ type sizeInputKey struct {
 // actions 是底部操作栏：进度条在按钮行上方，之后是添加、清空、
 // 状态文本、开始转换。
 func (a *App) actions(c *ui.Context, th theme.Theme) {
-	ui.Column(c).Gap(theme.SectionGap).Children(func() {
+	ui.Column(c).Gap(theme.Space3).Children(func() {
 		// 进度条在按钮行上方；转换开始后一直保留，完成时停在 100%，
 		// 清空列表后随统计归零而隐藏。
 		if a.Running() || a.total > 0 {
-			ui.Row(c).Gap(theme.ControlGap).AlignItems(ui.Center).Children(func() {
+			ui.Row(c).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 				ui.Progress(c, a.Progress()).Grow(1)
 				ui.Textf(c, "%d%%", int(math.Round(a.Progress()*100))).TextColor(th.MutedForeground)
 			})
 		}
-		ui.Row(c).Gap(theme.SectionGap).AlignItems(ui.Center).Children(func() {
+		ui.Row(c).Gap(theme.Space3).AlignItems(ui.Center).Children(func() {
 			if ui.PrimaryButton(c, "添加图片").Clicked() {
 				a.AddFiles()
 			}
 			if ui.Button(c, "清空").Disabled(a.Running()).Clicked() {
 				a.Clear()
 			}
-			ui.Text(c, a.StatusText()).TextColor(a.statusColor(th))
+			ui.Text(c, a.StatusText()).TextColor(a.statusColor(c, th))
 			if a.Running() {
 				ui.Spinner(c)
 			}
@@ -255,22 +255,23 @@ func (a *App) actions(c *ui.Context, th theme.Theme) {
 	})
 }
 
-// statusColor 按运行结果选择状态文本颜色。
-func (a *App) statusColor(th theme.Theme) ui.Color {
+// statusColor 按运行结果选择状态文本颜色。shadcn/ui 没有 success 角色，
+// 成功状态直接使用 MyGo 主题的原始颜色。
+func (a *App) statusColor(c *ui.Context, th theme.Theme) ui.Color {
 	if a.running || a.done == 0 {
 		return th.MutedForeground
 	}
 	if a.failed > 0 {
 		return th.Destructive
 	}
-	return th.Success
+	return c.Theme().Success
 }
 
 // previewInline 是内嵌在上方面板的预览视图：分「对比」与「裁剪」两页。
 func (a *App) previewInline(c *ui.Context, th theme.Theme) {
 	a.maybeSimulate()
-	ui.Column(c).FillWidth().Grow(1).Gap(theme.ControlGap).Children(func() {
-		ui.Row(c).Gap(theme.ControlGap).AlignItems(ui.Center).Children(func() {
+	ui.Column(c).FillWidth().Grow(1).Gap(theme.Space2).Children(func() {
+		ui.Row(c).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 			ui.Text(c, filepath.Base(a.previewPath())).Bold().Grow(1).Ellipsis("…")
 			ui.Segmented(c, &a.pv.tab, "对比", "裁剪")
 			if ui.Button(c, "关闭预览").Clicked() {
@@ -289,7 +290,7 @@ func (a *App) previewInline(c *ui.Context, th theme.Theme) {
 // 底部信息栏的高度与裁剪页共用 token，切换标签时画布不跳动。
 func (a *App) comparePage(c *ui.Context, th theme.Theme) {
 	a.compareBox(c, th)
-	ui.Row(c).Height(theme.PreviewFooterHeight).Gap(theme.ControlGap).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Height(theme.Space8).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 		switch {
 		case a.pv.busy:
 			ui.Spinner(c)
@@ -306,7 +307,7 @@ func (a *App) comparePage(c *ui.Context, th theme.Theme) {
 func (a *App) cropPage(c *ui.Context, th theme.Theme) {
 	a.ensureCropBox()
 	a.cropBox(c, th)
-	ui.Row(c).Height(theme.PreviewFooterHeight).Gap(theme.ControlGap).AlignItems(ui.Center).Children(func() {
+	ui.Row(c).Height(theme.Space8).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 		if sel := a.pv.cropRect; !sel.Empty() {
 			ui.Textf(c, "选区 %d×%d，输出即该尺寸", sel.Dx(), sel.Dy()).TextColor(th.MutedForeground)
 		} else {
@@ -343,16 +344,16 @@ func (a *App) compareBox(c *ui.Context, th theme.Theme) {
 		p.Clip(ui.Rect{X: dr.X, Y: dr.Y, W: splitX - dr.X, H: dr.H}, 0, func() {
 			p.Image(a.pv.outB, dr, ui.Contain)
 		})
-		p.Line(splitX, dr.Y, splitX, dr.Y+dr.H, theme.SplitLineWidth, theme.OnImage)
-		handle := theme.SplitHandleRadius
-		p.Fill(ui.Rect{X: splitX - handle, Y: dr.Y + dr.H/2 - handle, W: handle * 2, H: handle * 2}, theme.OnImage, handle)
+		p.Line(splitX, dr.Y, splitX, dr.Y+dr.H, theme.Space0p5, theme.White)
+		handle := theme.Space2p5
+		p.Fill(ui.Rect{X: splitX - handle, Y: dr.Y + dr.H/2 - handle, W: handle * 2, H: handle * 2}, theme.White, handle)
 
 		// 角标：标出两侧内容（主题的 Inverse 色可能为透明，用显式深色）。
 		pill := func(x float32, s string) {
-			appui.Pill(p, ui.Rect{X: x, Y: r.Y + theme.PillEdge, W: appui.PillWidth(s), H: theme.PillHeight}, s)
+			appui.Pill(p, ui.Rect{X: x, Y: r.Y + theme.Space2, W: appui.PillWidth(s), H: theme.Space6}, s)
 		}
-		pill(r.X+theme.PillEdge, "转换预览")
-		pill(r.X+r.W-theme.PillEdge-appui.PillWidth("原图"), "原图")
+		pill(r.X+theme.Space2, "转换预览")
+		pill(r.X+r.W-theme.Space2-appui.PillWidth("原图"), "原图")
 	})
 
 	// 记录画布与指针位置供下一帧悬停光标判断；查询指针让元素持续接收移动帧。
@@ -371,7 +372,7 @@ func (a *App) compareBox(c *ui.Context, th theme.Theme) {
 		}
 		if dr.W > 0 {
 			splitX := dr.X + dr.W*float32(a.pv.split)/100
-			if !a.pv.splitDrag && math.Abs(float64(wx)-float64(splitX)) <= float64(theme.SplitGrab) {
+			if !a.pv.splitDrag && math.Abs(float64(wx)-float64(splitX)) <= float64(theme.Space4) {
 				a.pv.splitDrag = true // 在分割线附近按下才开始拖动
 			}
 			if a.pv.splitDrag {
@@ -399,7 +400,7 @@ func (a *App) compareCursor() ui.Cursor {
 		return ui.CursorDefault
 	}
 	splitX := dr.X + dr.W*float32(pv.split)/100
-	if math.Abs(float64(pv.cmpX)-float64(splitX)) <= float64(theme.SplitGrab) {
+	if math.Abs(float64(pv.cmpX)-float64(splitX)) <= float64(theme.Space4) {
 		return ui.CursorResizeEW
 	}
 	return ui.CursorDefault
@@ -437,30 +438,30 @@ func (a *App) drawCrop(p *ui.Painter, r ui.Rect) {
 
 	// 只在图像范围内压暗选区外的部分；图像四周的留白保持画布底色，
 	// 与对比页一致。
-	p.Fill(ui.Rect{X: dr.X, Y: dr.Y, W: dr.W, H: sr.Y - dr.Y}, theme.Dim, 0)                        // 上
-	p.Fill(ui.Rect{X: dr.X, Y: sr.Y + sr.H, W: dr.W, H: dr.Y + dr.H - (sr.Y + sr.H)}, theme.Dim, 0) // 下
-	p.Fill(ui.Rect{X: dr.X, Y: sr.Y, W: sr.X - dr.X, H: sr.H}, theme.Dim, 0)                        // 左
-	p.Fill(ui.Rect{X: sr.X + sr.W, Y: sr.Y, W: dr.X + dr.W - (sr.X + sr.W), H: sr.H}, theme.Dim, 0) // 右
+	p.Fill(ui.Rect{X: dr.X, Y: dr.Y, W: dr.W, H: sr.Y - dr.Y}, theme.Black.Alpha(theme.Opacity50), 0)                        // 上
+	p.Fill(ui.Rect{X: dr.X, Y: sr.Y + sr.H, W: dr.W, H: dr.Y + dr.H - (sr.Y + sr.H)}, theme.Black.Alpha(theme.Opacity50), 0) // 下
+	p.Fill(ui.Rect{X: dr.X, Y: sr.Y, W: sr.X - dr.X, H: sr.H}, theme.Black.Alpha(theme.Opacity50), 0)                        // 左
+	p.Fill(ui.Rect{X: sr.X + sr.W, Y: sr.Y, W: dr.X + dr.W - (sr.X + sr.W), H: sr.H}, theme.Black.Alpha(theme.Opacity50), 0) // 右
 
-	p.Stroke(sr, theme.OnImage, 0, theme.SelectionStrokeWidth)
+	p.Stroke(sr, theme.White, 0, theme.Space0p5)
 	// 角与边中点的手柄，尺寸与命中判定一致（所见即可抓取）。
 	for _, z := range handleZones(sr, handleCorner, handleEdge) {
-		p.Fill(z.r, theme.OnImage, theme.HandleRadius)
+		p.Fill(z.r, theme.White, theme.Space0p5)
 	}
 
 	// 尺寸角标：选区右下角内侧，越界时贴画布右下角。
 	label := fmt.Sprintf("%d×%d", sel.Dx(), sel.Dy())
 	lw := appui.PillWidth(label)
-	inset := theme.PillHeight + theme.PillInset
+	inset := theme.Space6 + theme.Space1
 	lx := min(sr.X+sr.W-lw, r.X+r.W-lw)
 	ly := min(sr.Y+sr.H-inset, r.Y+r.H-inset)
-	appui.Pill(p, ui.Rect{X: lx, Y: ly, W: lw, H: theme.PillHeight}, label)
+	appui.Pill(p, ui.Rect{X: lx, Y: ly, W: lw, H: theme.Space6}, label)
 }
 
 // imageFitRect 计算图像在对比/裁剪画布内的 Contain 绘制区域，
 // 四周留出少量边距，使贴边的选区角/边手柄仍在画布内可抓取。
 func imageFitRect(box ui.Rect, b image.Rectangle) ui.Rect {
-	m := theme.ImageMargin
+	m := theme.Space1p5
 	return fitContainRect(ui.Rect{
 		X: box.X + m, Y: box.Y + m,
 		W: box.W - 2*m, H: box.H - 2*m,

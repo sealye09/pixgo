@@ -34,13 +34,15 @@ internal/imgfmt/    图像格式注册表与可插拔 codec
   取值，视图和组件里不写裸数字。
 - `theme/token.go` 只放 Tailwind CSS 默认 scale 的原始 token（间距 1 = 4px；
   字号 xs=12 / sm=14 / base=16 / xl=20；圆角 md=6；断点 md=768 / 2xl=1536），
-  不掺应用自定义值。自定义语义 token 放在 `theme.go`，只由原始 token 组合。
+  不掺应用自定义值；`theme.go` 只放 shadcn/ui 语义色角色。
+- 间距、字号、圆角与断点直接使用原始 token（`Space4`、`FontXL`、
+  `RadiusMD`、`ScreenMD` 等），不再加一层自定义语义 token。
 - 至少被两个视图使用的控件放进 `internal/app/ui`（参数单元、小按钮、
   数字输入、响应式网格、画布角标），不要复制样式代码。
-- 颜色使用 shadcn/ui 风格的语义角色：`th := theme.From(c.Theme())` 后取
+- 颜色使用 shadcn/ui 语义角色：`th := theme.From(c.Theme())` 后取
   `Foreground` / `Muted` / `MutedForeground` / `Accent` / `Destructive` /
-  `Border` 等，不直接读 `ui.Theme` 的 Surface / Text 字段，从而统一跟随
-  系统明暗外观。画布覆盖层使用 token 中的黑白与不透明度。
+  `Border` 等，不直接读 `ui.Theme` 的 Surface / Text 字段。shadcn/ui 没有
+  的角色（成功状态、画布覆盖层）直接用 `ui.Theme` 原始字段或黑白 token。
 
 ## MyGo 约定
 
