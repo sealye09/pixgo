@@ -48,7 +48,7 @@ type App struct {
 	simGen int     // 预览模拟的代数，用于丢弃过期结果
 	toasts []string
 
-	listHeight float32 // 文件列表区高度（分割条位置）
+	listHeight float32 // 文件列表区高度（分割条位置）；0 表示默认撑满可用高度
 }
 
 // New 创建应用状态，目标格式默认 JPEG、质量 85。
@@ -57,7 +57,7 @@ func New() *App {
 		targetFormat: "JPEG",
 		quality:      85,
 		sizePreset:   "原始",
-		listHeight:   300, // 文件列表默认高度，用户可拖分割条调整
+		// listHeight 留 0：首帧按可用高度撑满，用户可拖分割条调整。
 	}
 	a.dispatch = func(f func()) {
 		if a.win != nil {

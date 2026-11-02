@@ -6,6 +6,7 @@ import (
 	"math"
 	"path/filepath"
 	"pixgo/internal/imgfmt"
+	"strconv"
 	"strings"
 
 	"github.com/egoist/mygo/ui"
@@ -23,14 +24,17 @@ func (a *App) view(c *ui.Context) {
 		c.Toast(msg)
 	}
 
-	root := ui.Column(c).Fill().Gap(10).Padding(16)
+	root := ui.Column(c).Fill().Padding(16)
 	// 支持把图片文件拖进窗口。
 	if files := root.DroppedFiles(); len(files) > 0 {
 		a.addDropped(files)
 	}
 	root.Children(func() {
 		a.header(c, t)
+		// 标题栏下方与操作栏上方的空白，与分割线两侧的 12px 间隔一致。
+		ui.Box(c).Height(12)
 		a.workSplit(c, t)
+		ui.Box(c).Height(12)
 		a.actions(c, t)
 	})
 }
@@ -39,16 +43,37 @@ func (a *App) view(c *ui.Context) {
 // 预览打开时上方面板切换为对比视图，下方的设置仍可交互，
 // 拖动质量滑块即实时重新生成模拟结果。
 func (a *App) workSplit(c *ui.Context, t *ui.Theme) {
+	// 限制分割位置：上区（列表/预览/裁剪）有最小高度，且给下方
+	// 设置区与操作栏留出空间，拖动分割条不会把底部按钮推出窗口。
+	if _, wh := c.Size(); wh > 0 {
+		const (
+			minTop   = 180 // 预览/裁剪区最小高度
+			reserved = 264 // 标题栏、空白、设置区与操作栏的预留高度
+		)
+		// 进度条显示时，它自身一行加上与按钮行间的空白也是固定高度，
+		// 一并预留，否则转换开始时底部按钮会被推出窗口。
+		top := reserved
+		if a.Running() || a.total > 0 {
+			top += 36
+		}
+		maxTop := max(wh-float32(top), minTop)
+		if a.listHeight <= 0 {
+			a.listHeight = maxTop // 未拖动过时默认撑满可用高度
+		}
+		a.listHeight = min(max(a.listHeight, minTop), maxTop)
+	}
 	ui.SplitVertical(c, &a.listHeight, func() {
 		if a.pv.open {
 			a.previewInline(c)
-			return
+		} else {
+			a.fileArea(c, t)
 		}
-		a.fileArea(c, t)
+		// 分割线上方的间隔，与下方的 12px 对称，构成整条线的 y 轴 margin。
+		ui.Box(c).Height(12)
 	}, func() {
-		// 列表下方留出间隔；设置区在窗口过矮时可滚动。
+		// 分割线下方的间隔；设置区在窗口过矮时可滚动。
 		// 注意内层列不能 Fill：列高须随内容增长，滚动容器才能感知溢出。
-		ui.Box(c).Height(10)
+		ui.Box(c).Height(12)
 		ui.Scroll(c).Grow(1).Children(func() {
 			ui.Column(c).Gap(8).Children(func() {
 				a.settings(c, t)
@@ -78,7 +103,10 @@ func (a *App) fileArea(c *ui.Context, t *ui.Theme) {
 		})
 		return
 	}
-	ui.List(c, nil, a.NumFiles(), func(i int) { a.fileRow(c, i) }).Grow(1)
+	ui.List(
+		c,
+		nil, a.NumFiles(),
+		func(i int) { a.fileRow(c, i) }).Grow(1).Gap(8)
 }
 
 // fileRow 渲染文件列表的一行：文件名、转换状态与操作按钮。
@@ -91,13 +119,13 @@ func (a *App) fileRow(c *ui.Context, i int) {
 		if a.Running() {
 			return // 转换中不提供行内操作
 		}
-		if ui.Button(c, "预览").Clicked() {
+		if ui.Button(c, "预览").FontSize(12).PaddingY(6).PaddingX(8).Clicked() {
 			a.OpenPreview(i)
 		}
-		if ui.Button(c, "裁剪").Clicked() {
+		if ui.Button(c, "裁剪").FontSize(12).PaddingY(6).PaddingX(8).Clicked() {
 			a.OpenCrop(i)
 		}
-		if ui.Button(c, "✕").Clicked() {
+		if ui.Button(c, "✕").FontSize(12).PaddingY(6).PaddingX(8).Clicked() {
 			a.Remove(i)
 		}
 	})
@@ -131,34 +159,29 @@ func (a *App) settings(c *ui.Context, t *ui.Theme) {
 	maxSize := func() {
 		single := a.SizeEnabled()
 		a.paramCell(c, "调整大小", func() {
-			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+			row := ui.Row(c).Gap(10).AlignItems(ui.Center)
+			row.Children(func() {
 				if ui.Select(c, &a.sizePreset, SizePresetNames()).Changed() {
 					a.applySizePreset()
 				}
 				ui.Text(c, "宽").TextColor(t.TextMuted)
-				w := ui.NumberInput(c, &a.maxWidth, 0, 10000, 50).Width(84)
-				ui.Text(c, "高").TextColor(t.TextMuted)
-				h := ui.NumberInput(c, &a.maxHeight, 0, 10000, 50).Width(84)
-				// 手动编辑任一维，另一维按源图长宽比联动，并切到自定义。
-				if w.Changed() {
+				if numberInput(c, row, "宽", &a.maxWidth, 0, 10000) {
 					a.sizePreset = "自定义"
 					a.maxHeight = a.heightFor(a.maxWidth)
 				}
-				if h.Changed() {
+				ui.Text(c, "高").TextColor(t.TextMuted)
+				if numberInput(c, row, "高", &a.maxHeight, 0, 10000) {
 					a.sizePreset = "自定义"
 					a.maxWidth = a.widthFor(a.maxHeight)
 				}
 			}).Disabled(!single)
-			if !single && a.NumFiles() > 1 {
-				ui.Text(c, "仅单张图片支持调整大小").TextColor(t.TextMuted)
-			}
 		})
 	}
 	outDir := func() {
 		a.paramCell(c, "输出目录", func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				ui.TextInput(c, &a.outputDir).Placeholder("默认保存到原图所在目录").Grow(1)
-				if ui.Button(c, "选择…").Clicked() {
+				if ui.Button(c, "选择").Clicked() {
 					a.PickOutputDir()
 				}
 			})
@@ -167,7 +190,7 @@ func (a *App) settings(c *ui.Context, t *ui.Theme) {
 
 	if wide {
 		// 宽窗口：质量与调整大小左右排列，目标格式与输出目录一行。
-		ui.Column(c).Gap(10).Children(func() {
+		ui.Column(c).Gap(12).Children(func() {
 			ui.Row(c).Gap(24).AlignItems(ui.Start).Children(func() {
 				ui.Column(c).Grow(1).Children(func() { quality() })
 				ui.Column(c).Grow(1).Children(func() { maxSize() })
@@ -179,7 +202,7 @@ func (a *App) settings(c *ui.Context, t *ui.Theme) {
 		})
 	} else {
 		// 单列顺序与两列的阅读顺序一致。
-		ui.Column(c).Gap(10).Children(func() {
+		ui.Column(c).Gap(12).Children(func() {
 			quality()
 			maxSize()
 			format()
@@ -201,8 +224,38 @@ func (a *App) paramCell(c *ui.Context, label string, control func()) {
 	})
 }
 
-// actions 是底部操作栏：添加、清空、开始转换，以及进度与状态。
+// numberInput 是没有步进按钮的数字输入框：编辑的文本为范围内数字时
+// 立即写回 *v 并报告变化（与 NumberInput 一致），失焦后显示当前值。
+// 文本状态以 key 挂在 host 元素上，随元素创建与销毁。
+func numberInput(c *ui.Context, host ui.Element, key any, v *float64, lo, hi float64) bool {
+	text := ui.Local(host, key, func() string { return strconv.FormatFloat(*v, 'f', -1, 64) })
+	in := ui.TextInput(c, text).Width(84)
+	if in.Changed() {
+		if x, err := strconv.ParseFloat(strings.TrimSpace(*text), 64); err == nil && x >= lo && x <= hi {
+			*v = x
+			return true
+		}
+	}
+	if !in.Focused() {
+		// 应用设置或联动产生的值，完整显示；未生效的输入也归位。
+		*text = strconv.FormatFloat(*v, 'f', -1, 64)
+	}
+	return false
+}
+
+// actions 是底部操作栏：进度条在按钮行上方（上下留白），之后是
+// 添加、清空、状态文本、开始转换。
 func (a *App) actions(c *ui.Context, t *ui.Theme) {
+	// 进度条在按钮行上方；转换开始后一直保留，完成时停在 100%，
+	// 清空列表后随统计归零而隐藏。
+	if a.Running() || a.total > 0 {
+		ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+			ui.Progress(c, a.Progress()).Grow(1)
+			ui.Textf(c, "%d%%", int(math.Round(a.Progress()*100))).TextColor(t.TextMuted)
+		})
+		// 进度条与按钮行之间的空白，与上方间隔对称。
+		ui.Box(c).Height(12)
+	}
 	ui.Row(c).Gap(12).AlignItems(ui.Center).Children(func() {
 		if ui.PrimaryButton(c, "添加图片").Clicked() {
 			a.AddFiles()
@@ -210,18 +263,13 @@ func (a *App) actions(c *ui.Context, t *ui.Theme) {
 		if ui.Button(c, "清空").Disabled(a.Running()).Clicked() {
 			a.Clear()
 		}
+		ui.Text(c, a.StatusText()).TextColor(a.statusColor(t))
+		if a.Running() {
+			ui.Spinner(c)
+		}
 		ui.Spacer(c)
 		if ui.PrimaryButton(c, "开始转换").Disabled(a.Running()).Clicked() {
 			a.Start()
-		}
-	})
-	if a.Running() {
-		ui.Progress(c, a.Progress())
-	}
-	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-		ui.Text(c, a.StatusText()).TextColor(a.statusColor(t)).Grow(1)
-		if a.Running() {
-			ui.Spinner(c)
 		}
 	})
 }
@@ -271,12 +319,12 @@ func (a *App) comparePage(c *ui.Context, t *ui.Theme) {
 	default:
 		ui.Text(c, a.pv.stats).TextColor(t.TextMuted)
 	}
-	ui.Text(c, "左半为当前设置的模拟输出，右半为原图；在图片上左右拖动对比，调整下方设置会实时重新生成").TextColor(t.TextMuted)
 }
 
-// cropPage 是裁剪页：按输出长宽比给出默认选区框，可拖动调节后应用。
+// cropPage 是裁剪页：画布在上，选区信息与操作按钮在下方（与对比页一致）。
 func (a *App) cropPage(c *ui.Context, t *ui.Theme) {
 	a.ensureCropBox()
+	a.cropBox(c, t)
 	ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 		if sel := a.pv.cropRect; !sel.Empty() {
 			ui.Textf(c, "选区 %d×%d，输出即该尺寸", sel.Dx(), sel.Dy()).TextColor(t.TextMuted)
@@ -291,12 +339,6 @@ func (a *App) cropPage(c *ui.Context, t *ui.Theme) {
 			a.ApplyCrop()
 		}
 	})
-	a.cropBox(c, t)
-	if a.cropAspect() > 0 {
-		ui.Text(c, "拖动四角等比调整选区，上下/左右边单独调整高/宽，框内拖动调整位置").TextColor(t.TextMuted)
-		return
-	}
-	ui.Text(c, "拖动四角或上下/左右边调整选区，框内拖动调整位置").TextColor(t.TextMuted)
 }
 
 // splitGrab 是对比分割线的可抓取半宽（屏幕像素）。
