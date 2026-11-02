@@ -20,6 +20,14 @@ func (a *App) View() *ui.Content { return ui.View(a.view) }
 func (a *App) view(c *ui.Context) {
 	t := c.Theme()
 
+	// 行内删除在列表构建期间不能立即改 rows：列表仍会按旧行数取 Key，
+	// 提前缩短会越界。延迟到下一帧、列表构建之前再执行。
+	if a.removeAt >= 0 {
+		i := a.removeAt
+		a.removeAt = -1
+		a.Remove(i)
+	}
+
 	// 轻提示（后台动作经 dispatch 排队，这里取走显示）。
 	for _, msg := range a.takeToasts() {
 		c.Toast(msg)
@@ -77,6 +85,15 @@ func (a *App) fileArea(c *ui.Context, t *ui.Theme) {
 	if list.Changed() {
 		a.onSelectionChanged() // 选中别的文件时，预览跟着切换
 	}
+	// 被选中的行刚被删除时，列表会按 key 清空选择；这里补选相邻行，
+	// 并请求下一帧按新选中重绘。
+	if i := a.reselect; i >= 0 {
+		a.reselect = -1
+		if i < len(a.rows) {
+			a.sel = i
+			c.Invalidate()
+		}
+	}
 }
 
 // fileRow 渲染文件列表的一行：文件名与参数摘要占左侧两行，
@@ -117,7 +134,8 @@ func (a *App) fileRow(c *ui.Context, i int) {
 				a.OpenCrop(i)
 			}
 			if ui.Button(c, "✕").FontSize(12).PaddingY(5).PaddingX(9).Clicked() {
-				a.Remove(i)
+				a.removeAt = i
+				c.Invalidate() // 下一帧开始、列表构建之前再移除
 			}
 		})
 	})

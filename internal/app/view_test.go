@@ -270,6 +270,28 @@ func TestSizeDisplay(t *testing.T) {
 	}
 }
 
+// TestDeleteRowFromList 验证点击行内删除不会在列表构建期间改写 rows
+// （列表仍按旧行数取 Key，会越界），而是延到下一帧再移除。
+func TestDeleteRowFromList(t *testing.T) {
+	a := New()
+	a.addPaths([]string{
+		filepath.Join("C:", "1.png"),
+		filepath.Join("C:", "2.png"),
+		filepath.Join("C:", "3.png"),
+	})
+	tt := ui.NewTester(a.view, 980, 680)
+	if err := tt.Click("✕"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Frame()
+	if a.NumFiles() != 2 {
+		t.Fatalf("点击删除后应剩 2 个文件, got %d", a.NumFiles())
+	}
+	if a.sel < 0 || a.sel >= a.NumFiles() {
+		t.Errorf("删除后选中项应落在有效行, sel=%d", a.sel)
+	}
+}
+
 // TestSettingsResponsiveColumns 验证设置区随窗口宽度切换列数：
 // 窄窗口一项一行，常规宽度两项一行，宽窗口四项一行，顺序保持
 // 目标格式、输出目录、调整大小、质量。

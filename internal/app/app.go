@@ -46,9 +46,11 @@ type App struct {
 	win      *mygo.Window
 	dispatch func(func())
 
-	rows []row
-	sel  int          // 当前选中的文件行，-1 表示未选中
-	list ui.ListState // 文件列表的选中状态
+	rows     []row
+	sel      int          // 当前选中的文件行，-1 表示未选中
+	list     ui.ListState // 文件列表的选中状态
+	removeAt int          // 待删除的行（构建列表期间不能直接改 rows），-1 表示无
+	reselect int          // 删除选中行后要改选的行，待列表同步后生效，-1 表示无
 
 	defaults settings // 没有选中文件时设置区显示的值
 
@@ -67,6 +69,8 @@ type App struct {
 func New() *App {
 	a := &App{
 		sel:      -1,
+		removeAt: -1,
+		reselect: -1,
 		defaults: defaultSettings(),
 	}
 	a.dispatch = func(f func()) {
@@ -178,6 +182,8 @@ func (a *App) Clear() {
 	a.rows = nil
 	a.pv = preview{}
 	a.sel = -1
+	a.removeAt = -1
+	a.reselect = -1
 	a.resetStats()
 	a.toast("已清空列表")
 }
@@ -195,9 +201,11 @@ func (a *App) Remove(i int) {
 	}
 	switch {
 	case a.sel == i:
-		a.sel = -1 // 移除的是选中行，改选相邻行
+		// 移除的是选中行，改选相邻行。列表会按 key 丢掉已删除的选择，
+		// 所以要等它同步完再写回选中项。
+		a.sel = -1
 		if len(a.rows) > 0 {
-			a.sel = min(i, len(a.rows)-1)
+			a.reselect = min(i, len(a.rows)-1)
 		}
 	case a.sel > i:
 		a.sel--
