@@ -20,10 +20,11 @@ internal/app/       应用状态与视图，仅在主线程修改状态
   ui/               共享界面组件（package appui）
 internal/core/      转换管线：解码 → 裁剪 → 缩放 → 编码，任务模型与并发调度
 internal/imgfmt/    图像格式注册表与可插拔 codec
+resources/          内嵌静态资源：应用图标与 SVG 界面图标（package resources）
 ```
 
 - 依赖方向：`main → app → core → imgfmt`；`app` 可读 `imgfmt` 的格式元数据。
-  不要反向依赖，`core`/`imgfmt` 不依赖 UI。
+  不要反向依赖，`core`/`imgfmt` 不依赖 UI；`resources` 是叶子包，只被 `main`/`app` 读取。
 - 转换逻辑放在 `core`；预览模拟与正式转换应共用 `core` 的图像准备逻辑。
 - 新增图片格式只在 `internal/imgfmt` 新增一个文件并调用 `Register`，
   UI 与转换管线无需改动。

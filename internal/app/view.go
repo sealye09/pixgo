@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"pixgo/internal/app/theme"
 	appui "pixgo/internal/app/ui"
+	"pixgo/resources"
+	"time"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -75,19 +77,44 @@ func (a *App) toastLayer(c *ui.Context, th theme.Theme) {
 				TextColor(th.PopoverForeground).MaxWidthPercent(80).
 				Shadow(0, theme.Space1p5, theme.Space5, 0, theme.Black.Alpha(theme.Opacity20))
 			box.Children(func() {
-				ui.Icon(c, icon).Width(theme.Space4).Height(theme.Space4).TextColor(tone)
-				ui.Text(c, ts.Title)
+				// 图标与文字使用同一行高，避免图标相对文字上下偏移。
+				line := theme.FontSM * theme.LeadingNormal
+				ui.Row(c).Height(line).AlignItems(ui.Center).Children(func() {
+					ui.Icon(c, icon).Width(theme.Space4).Height(theme.Space4).TextColor(tone)
+				})
+				ui.Text(c, ts.Title).FontSize(theme.FontSM).LineHeight(theme.LeadingNormal)
 			})
+
+			// 进入与离开时淡入淡出，并从上方滑入，与 MyGo 默认 toast 的时长一致。
+			const fade = 180 * time.Millisecond
+			start := ui.Local(box, toastStartKey{}, time.Now)
+			age := time.Since(*start)
+			left := p.Left()
+			alpha := float32(1)
+			switch {
+			case age < fade:
+				alpha = float32(age) / float32(fade)
+				c.AnimationFrame()
+			case left > 0 && left < fade:
+				alpha = float32(left) / float32(fade)
+				c.AnimationFrame()
+			case left > 0:
+				c.After(left - fade)
+			}
+			box.Opacity(alpha).Translate(0, -theme.Space2*(1-alpha))
 		}
 	})
 }
 
-// toasts 的语义图标（lucide 风格描边，currentColor 跟随主题色）。
+// toastStartKey 给 toast 的入场时间缓存加命名空间。
+type toastStartKey struct{}
+
+// toasts 的语义图标，取自 Lucide（ISC）描边图标集，currentColor 跟随主题色。
 var toastIcons = map[toastKind]*ui.SVG{
-	toastInfo:    ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/></svg>`)),
-	toastSuccess: ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m8.5 12.5 2.5 2.5 4.5-5"/></svg>`)),
-	toastWarning: ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4 2.8 19a1.5 1.5 0 0 0 1.3 2.2h15.8a1.5 1.5 0 0 0 1.3-2.2L12 4Z"/><path d="M12 9v5M12 17.5h.01"/></svg>`)),
-	toastError:   ui.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="m9 9 6 6m0-6-6 6"/></svg>`)),
+	toastInfo:    ui.MustParseSVG(resources.Icon("info")),
+	toastSuccess: ui.MustParseSVG(resources.Icon("circle-check")),
+	toastWarning: ui.MustParseSVG(resources.Icon("triangle-alert")),
+	toastError:   ui.MustParseSVG(resources.Icon("circle-x")),
 }
 
 // workArea 是标题栏与设置之间的工作区：文件列表或内嵌预览，

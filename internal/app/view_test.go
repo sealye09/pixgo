@@ -623,6 +623,15 @@ func TestFinishToastSemantics(t *testing.T) {
 	}
 }
 
+// TestToastIconsEmbedded 验证每种语义提示都取到了可绘制的图标资源。
+func TestToastIconsEmbedded(t *testing.T) {
+	for _, k := range []toastKind{toastInfo, toastSuccess, toastWarning, toastError} {
+		if toastIcons[k] == nil {
+			t.Errorf("%s 提示缺少图标", k)
+		}
+	}
+}
+
 // TestToastAppearsAtTop 验证轻提示显示在窗口顶部，而不是 MyGo 默认的底部。
 func TestToastAppearsAtTop(t *testing.T) {
 	a := New()
