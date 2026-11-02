@@ -571,6 +571,58 @@ func TestRemoveKeepsPreviewIndex(t *testing.T) {
 	}
 }
 
+// TestRemoveShowsToast 验证删除行会排队一条移除提示。
+func TestRemoveShowsToast(t *testing.T) {
+	a := New()
+	a.rows = []row{
+		{job: core.Job{SourcePath: filepath.Join("pics", "a.png")}},
+		{job: core.Job{SourcePath: filepath.Join("pics", "b.png")}},
+	}
+	a.Remove(0)
+	if len(a.toasts) != 1 {
+		t.Fatalf("应排队一条提示, got %d", len(a.toasts))
+	}
+	if got := a.toasts[0]; got.kind != toastInfo || got.text != "已移除 a.png" {
+		t.Errorf("toast = %+v, want info 已移除 a.png", got)
+	}
+}
+
+// TestFinishToastSemantics 验证转换完成的提示按失败数选择语义。
+func TestFinishToastSemantics(t *testing.T) {
+	cases := []struct {
+		total, failed int
+		want          toastKind
+	}{
+		{2, 0, toastSuccess},
+		{2, 1, toastWarning},
+		{2, 2, toastError},
+	}
+	for _, c := range cases {
+		a := New()
+		a.running, a.total, a.failed = true, c.total, c.failed
+		a.finish()
+		if len(a.toasts) != 1 || a.toasts[0].kind != c.want {
+			t.Errorf("total=%d failed=%d: toast = %+v, want %s", c.total, c.failed, a.toasts, c.want)
+		}
+	}
+}
+
+// TestToastAppearsAtTop 验证轻提示显示在窗口顶部，而不是 MyGo 默认的底部。
+func TestToastAppearsAtTop(t *testing.T) {
+	a := New()
+	tt := ui.NewTester(a.view, 900, 700)
+	tt.Frame()
+	a.toast("测试提示")
+	tt.Frame()
+	r, ok := tt.Find("测试提示")
+	if !ok {
+		t.Fatalf("未找到轻提示, texts %q", tt.Texts())
+	}
+	if r.Y+r.H > 120 {
+		t.Errorf("轻提示应在窗口顶部, rect=%+v", r)
+	}
+}
+
 func TestUtil(t *testing.T) {
 	if got := humanSize(2 << 20); got != "2.0 MB" {
 		t.Errorf("humanSize(2MB) = %q", got)

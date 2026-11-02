@@ -28,8 +28,8 @@ func (a *App) view(c *ui.Context) {
 	}
 
 	// 轻提示（后台动作经 dispatch 排队，这里取走显示）。
-	for _, msg := range a.takeToasts() {
-		c.Toast(msg)
+	for _, m := range a.takeToasts() {
+		c.AddToast(ui.Toast{ID: m.text, Title: m.text, Type: string(m.kind)})
 	}
 
 	root := ui.Column(c).Fill().Padding(theme.Space4).Gap(theme.Space3)
@@ -38,10 +38,44 @@ func (a *App) view(c *ui.Context) {
 		a.addDropped(files)
 	}
 	root.Children(func() {
-		a.header(c, th)
+		a.header(c)
 		a.workArea(c, th)
 		a.settings(c, th)
 		a.actions(c, th)
+	})
+	a.toastLayer(c, th)
+}
+
+// toastLayer 在窗口顶部居中显示轻提示。MyGo 默认把 toast 放在底部并用反色，
+// 这里改用 shadcn 语义主题的 popover 表面，明暗模式下都与页面协调。
+func (a *App) toastLayer(c *ui.Context, th theme.Theme) {
+	raw := c.Theme()
+	ui.ToastViewportBase(c, func(viewport ui.Element, toasts []ui.Toast) {
+		viewport.Top(theme.Space4).Justify(ui.Start).AlignItems(ui.Center).Gap(theme.Space2)
+		for _, ts := range toasts {
+			// shadcn 只有 destructive 角色；成功/警告用 MyGo 主题的原始颜色。
+			dot := th.Primary
+			switch toastKind(ts.Type) {
+			case toastSuccess:
+				dot = raw.Success
+			case toastWarning:
+				dot = raw.Warning
+			case toastError:
+				dot = th.Destructive
+			}
+			p := ui.ToastBase(c, ts)
+			box := p.Root.Row().AlignItems(ui.Center).Gap(theme.Space2).
+				PaddingY(theme.Space2).PaddingX(theme.Space3).
+				Radius(th.Radius).Background(th.Popover).
+				Border(theme.SpacePx, th.Border).
+				TextColor(th.PopoverForeground).MaxWidthPercent(80).
+				Shadow(0, theme.Space1p5, theme.Space5, 0, theme.Black.Alpha(theme.Opacity20))
+			box.Children(func() {
+				ui.Box(c).Width(theme.Space2).Height(theme.Space2).
+					Radius(theme.RadiusFull).Background(dot)
+				ui.Text(c, ts.Title)
+			})
+		}
 	})
 }
 
@@ -57,11 +91,10 @@ func (a *App) workArea(c *ui.Context, th theme.Theme) {
 	})
 }
 
-// header 是标题栏：应用名、副标题与文件数徽标。
-func (a *App) header(c *ui.Context, th theme.Theme) {
+// header 是标题栏：应用名与文件数徽标。
+func (a *App) header(c *ui.Context) {
 	ui.Row(c).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 		ui.Text(c, "PixGo").FontSize(theme.FontXL).Bold()
-		ui.Text(c, "图片压缩与格式转换").TextColor(th.MutedForeground)
 		if n := a.NumFiles(); n > 0 {
 			ui.Badge(c, fmt.Sprintf("%d 张", n)).MarginStart(ui.Auto)
 		}
@@ -116,12 +149,13 @@ func (a *App) fileRow(c *ui.Context, th theme.Theme, i int) {
 		ui.Column(c).Grow(1).Gap(theme.Space0p5).Children(func() {
 			ui.Row(c).Gap(theme.Space2).AlignItems(ui.Center).Children(func() {
 				ui.Text(c, a.RowName(i)).Bold().Grow(1).Ellipsis("…").TextColor(th.Foreground)
-				if s := a.RowStatus(i); s != "" {
-					ui.Text(c, s).FontSize(theme.FontXS).TextColor(statusColor)
-				}
 			})
 			ui.Text(c, a.RowSummary(i)).FontSize(theme.FontXS).TextColor(th.MutedForeground)
 		})
+		// 状态放在两层文字之外，随外层 Row 垂直居中，而不是贴着文件名。
+		if s := a.RowStatus(i); s != "" {
+			ui.Text(c, s).FontSize(theme.FontXS).TextColor(statusColor)
+		}
 		if a.Running() {
 			return // 转换中不提供行内操作
 		}

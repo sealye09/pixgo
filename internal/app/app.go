@@ -40,6 +40,22 @@ type row struct {
 	failed bool
 }
 
+// toastKind 是轻提示的语义类型，决定提示点的颜色与读屏语义。
+type toastKind string
+
+const (
+	toastInfo    toastKind = "info"
+	toastSuccess toastKind = "success"
+	toastWarning toastKind = "warning"
+	toastError   toastKind = "error"
+)
+
+// toastMsg 是一条待显示的轻提示。
+type toastMsg struct {
+	text string
+	kind toastKind
+}
+
 // App 是窗口展示的全部状态。
 type App struct {
 	// win 在窗口创建后设置；dispatch 把函数提交到主线程（测试中为直接执行）。
@@ -62,7 +78,7 @@ type App struct {
 
 	pv     preview // 对比预览面板状态
 	simGen int     // 预览模拟的代数，用于丢弃过期结果
-	toasts []string
+	toasts []toastMsg
 }
 
 // New 创建应用状态；新文件的转换参数由 defaultSettings 提供。
@@ -136,9 +152,9 @@ func (a *App) AddFiles() {
 		}
 		a.dispatch(func() {
 			if n := a.addPaths(paths); n > 0 {
-				a.toast(fmt.Sprintf("已添加 %d 张图片", n))
+				a.notify(toastSuccess, fmt.Sprintf("已添加 %d 张图片", n))
 			} else {
-				a.toast("所选图片均已在列表中")
+				a.notify(toastWarning, "所选图片均已在列表中")
 			}
 		})
 	}()
@@ -185,7 +201,7 @@ func (a *App) Clear() {
 	a.removeAt = -1
 	a.reselect = -1
 	a.resetStats()
-	a.toast("已清空列表")
+	a.notify(toastInfo, "已清空列表")
 }
 
 // Remove 删除指定行，并维护选中项与预览下标。
@@ -193,7 +209,9 @@ func (a *App) Remove(i int) {
 	if a.running || i < 0 || i >= len(a.rows) {
 		return
 	}
+	name := filepath.Base(a.rows[i].job.SourcePath)
 	a.rows = append(a.rows[:i], a.rows[i+1:]...)
+	a.notify(toastInfo, "已移除 "+name)
 	if a.pv.idx == i {
 		a.pv = preview{} // 正在预览的行被移除，关闭面板
 	} else if a.pv.idx > i {
@@ -329,14 +347,26 @@ func (a *App) apply(o core.Outcome) {
 func (a *App) finish() {
 	a.running = false
 	a.message = fmt.Sprintf("完成：%d 成功，%d 失败", a.total-a.failed, a.failed)
-	a.toast(a.message)
+	switch a.failed {
+	case 0:
+		a.notify(toastSuccess, a.message)
+	case a.total:
+		a.notify(toastError, a.message)
+	default:
+		a.notify(toastWarning, a.message)
+	}
 }
 
-// toast 排队一条轻提示，视图每帧取走并显示（主线程调用）。
-func (a *App) toast(msg string) { a.toasts = append(a.toasts, msg) }
+// toast 排队一条普通（信息）提示；带语义的提示用 notify。
+func (a *App) toast(msg string) { a.notify(toastInfo, msg) }
+
+// notify 排队一条带语义的轻提示，视图每帧取走并显示（主线程调用）。
+func (a *App) notify(kind toastKind, msg string) {
+	a.toasts = append(a.toasts, toastMsg{text: msg, kind: kind})
+}
 
 // takeToasts 取走全部待显示的提示。
-func (a *App) takeToasts() []string {
+func (a *App) takeToasts() []toastMsg {
 	if len(a.toasts) == 0 {
 		return nil
 	}
@@ -359,11 +389,11 @@ func (a *App) addDropped(paths []string) {
 		}
 	}
 	if len(imgs) == 0 {
-		a.toast("拖入的文件不是支持的图片格式")
+		a.notify(toastError, "拖入的文件不是支持的图片格式")
 		return
 	}
 	if n := a.addPaths(imgs); n > 0 {
-		a.toast(fmt.Sprintf("已添加 %d 张图片", n))
+		a.notify(toastSuccess, fmt.Sprintf("已添加 %d 张图片", n))
 	}
 }
 
